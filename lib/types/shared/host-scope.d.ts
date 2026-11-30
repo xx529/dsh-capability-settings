@@ -21,6 +21,10 @@ export interface HostScopeResolver {
     ready(): Promise<void>;
     /** 取 agent ctx 的 scope key；未解析/不适用时 undefined。 */
     scopeOf(agentCtx: any): any | undefined;
+    /** 取 scope key 的父 key（诊断用；未解析/无父时 undefined）。 */
+    scopeParentOf(key: any): any | undefined;
+    /** 取 scope key 的完整链（诊断用；未解析时 undefined）。 */
+    scopeChainOf(key: any): any[] | undefined;
 }
 /** 创建解析器；`ctx` 是插件根 ctx（需要 `get("loader")`）。 */
 export declare function createHostScopeResolver(ctx: any): HostScopeResolver;

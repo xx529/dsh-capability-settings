@@ -22,11 +22,17 @@ export interface HostScopeResolver {
   ready(): Promise<void>;
   /** 取 agent ctx 的 scope key；未解析/不适用时 undefined。 */
   scopeOf(agentCtx: any): any | undefined;
+  /** 取 scope key 的父 key（诊断用；未解析/无父时 undefined）。 */
+  scopeParentOf(key: any): any | undefined;
+  /** 取 scope key 的完整链（诊断用；未解析时 undefined）。 */
+  scopeChainOf(key: any): any[] | undefined;
 }
 
 /** 创建解析器；`ctx` 是插件根 ctx（需要 `get("loader")`）。 */
 export function createHostScopeResolver(ctx: any): HostScopeResolver {
   let resolved: ((value: any) => any) | undefined;
+  let resolvedParent: ((value: any) => any) | undefined;
+  let resolvedChain: ((value: any) => any[]) | undefined;
   let pending: Promise<void> | undefined;
   const ensure = (): Promise<void> => {
     pending ??= (async () => {
@@ -39,6 +45,8 @@ export function createHostScopeResolver(ctx: any): HostScopeResolver {
         for (const candidate of [unwrapped, (unwrapped as any)?.default, mod, (mod as any)?.default]) {
           if (typeof candidate?.scopeOf === "function") {
             resolved = candidate.scopeOf as (value: any) => any;
+            if (typeof candidate.scopeParentOf === "function") resolvedParent = candidate.scopeParentOf as (value: any) => any;
+            if (typeof candidate.scopeChainOf === "function") resolvedChain = candidate.scopeChainOf as (value: any) => any[];
             return;
           }
         }
@@ -54,6 +62,22 @@ export function createHostScopeResolver(ctx: any): HostScopeResolver {
       if (resolved === undefined) return undefined;
       try {
         return resolved(agentCtx);
+      } catch {
+        return undefined;
+      }
+    },
+    scopeParentOf(key: any): any | undefined {
+      if (resolvedParent === undefined) return undefined;
+      try {
+        return resolvedParent(key);
+      } catch {
+        return undefined;
+      }
+    },
+    scopeChainOf(key: any): any[] | undefined {
+      if (resolvedChain === undefined) return undefined;
+      try {
+        return resolvedChain(key);
       } catch {
         return undefined;
       }

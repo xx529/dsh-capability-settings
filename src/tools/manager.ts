@@ -670,6 +670,21 @@ function diagLayerNames(layer: any): string[] {
   }
 }
 
+/** 诊断：全量名字 + 截断标记（默认上限 200，避免日志过大）。 */
+function diagNameBundle(names: string[], limit = 200): { names: string[]; total: number; truncated: boolean } {
+  return { names: names.slice(0, limit), total: names.length, truncated: names.length > limit };
+}
+
+/** 诊断：scope key 的可读标识（对象没有稳定字符串，只能给构造名）。 */
+function diagScopeTag(value: any): string | null {
+  if (value === undefined || value === null) return null;
+  try {
+    return value?.constructor?.name ?? typeof value;
+  } catch {
+    return typeof value;
+  }
+}
+
 /** 诊断：一层 restrictions 的 deny / allow 大小。 */
 function diagLayerRestrictions(layer: any): Array<{ deny: number; allow: number }> {
   try {
@@ -1227,6 +1242,8 @@ export function createToolsManager(ctx: any, deps: ToolsManagerDeps = {}): Tools
         const ownNames = diagLayerNames(ownLayer);
         const inheritedNames = [...new Set(inheritedLayers.flatMap((layer) => diagLayerNames(layer)))];
         const inLayer = (names: string[]): string[] => leakingNames.filter((name) => names.includes(name));
+        const scopeParent = scopeKey !== undefined ? hostScope.scopeParentOf(scopeKey) : undefined;
+        const scopeChain = scopeKey !== undefined ? hostScope.scopeChainOf(scopeKey) : undefined;
         diag.log({
           ...base,
           phase: "layers",
@@ -1235,6 +1252,14 @@ export function createToolsManager(ctx: any, deps: ToolsManagerDeps = {}): Tools
           global: globalNames.length,
           own: ownNames.length,
           inherited: inheritedNames.length,
+          globalNames: diagNameBundle(globalNames),
+          ownNames: diagNameBundle(ownNames),
+          inheritedNames: diagNameBundle(inheritedNames),
+          scopeKeyTag: diagScopeTag(scopeKey),
+          scopeParentTag: diagScopeTag(scopeParent),
+          scopeChainCount: scopeChain?.length ?? null,
+          chainLayersCount: chain.length,
+          ownLayerExists: ownLayer !== undefined,
           leakingInGlobal: inLayer(globalNames).length,
           leakingInOwn: inLayer(ownNames).length,
           leakingInInherited: inLayer(inheritedNames).length,
@@ -1243,6 +1268,7 @@ export function createToolsManager(ctx: any, deps: ToolsManagerDeps = {}): Tools
           inheritedLayers: inheritedLayers.map((layer, index) => ({
             index,
             tools: diagLayerNames(layer).length,
+            names: diagNameBundle(diagLayerNames(layer)),
             restrictions: diagLayerRestrictions(layer),
           })),
           ownRestrictions: diagLayerRestrictions(ownLayer),
