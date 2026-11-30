@@ -71,6 +71,8 @@ export interface RuntimeCapture {
     /** `high` = 调用方身份；`medium` = 注册栈兜底。 */
     confidence: "high" | "medium";
     signal: RuntimeSignal;
+    /** 诊断：注册时发起 `internal/get` 的 fiber 名（reader；可能缺失）。 */
+    reader?: string;
     /** true = 注册方是宿主包（`@deepseek-ai/*`）：面板会话/全局开关锁定（可见性/工作区默认可配）。 */
     hostInjected?: boolean;
 }

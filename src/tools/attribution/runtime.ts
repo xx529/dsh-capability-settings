@@ -70,6 +70,8 @@ export interface RuntimeCapture {
   /** `high` = 调用方身份；`medium` = 注册栈兜底。 */
   confidence: "high" | "medium";
   signal: RuntimeSignal;
+  /** 诊断：注册时发起 `internal/get` 的 fiber 名（reader；可能缺失）。 */
+  reader?: string;
   /** true = 注册方是宿主包（`@deepseek-ai/*`）：面板会话/全局开关锁定（可见性/工作区默认可配）。 */
   hostInjected?: boolean;
 }
@@ -372,6 +374,8 @@ export function createRuntimeAttributor(deps: RuntimeAttributorDeps): RuntimeAtt
   function capture(): void {
     if (disabled || disposed || !attached) return;
     try {
+      // 诊断：注册时最近一次 `internal/get` 的 reader fiber（幂等，不影响归属）。
+      const reader = access?.fiber;
       const schemas = schemasNow();
       if (schemas.length === 0) return;
       const next = new Map<string, string>();
@@ -412,6 +416,7 @@ export function createRuntimeAttributor(deps: RuntimeAttributorDeps): RuntimeAtt
           at: Date.now(),
           confidence: owner.confidence,
           signal: owner.signal,
+          ...(reader !== undefined ? { reader } : {}),
           ...(owner.hostInjected ? { hostInjected: true } : {}),
         });
       } catch {

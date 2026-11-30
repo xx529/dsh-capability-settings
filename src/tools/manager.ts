@@ -1275,6 +1275,37 @@ export function createToolsManager(ctx: any, deps: ToolsManagerDeps = {}): Tools
         });
       }
     }
+    // 诊断：T0 捕获的 tool → package / reader fiber（registrar），用于指名注册方。
+    if (diag.enabled) {
+      const hasRecent = typeof deps.resolver?.recentCaptures === "function";
+      const registrar = hasRecent ? (deps.resolver?.recentCaptures?.(100) ?? []) : [];
+      const leakingNames = leaking.map(([name]) => name);
+      const ownersOf = (tool: string) =>
+        registrar
+          .filter((entry) => entry.tools.includes(tool))
+          .map((entry) => ({
+            packageName: entry.packageName,
+            ...(entry.reader !== undefined ? { reader: entry.reader } : {}),
+            signal: entry.signal,
+            at: entry.at,
+          }))
+          .slice(-4);
+      diag.log({
+        ...base,
+        phase: "registrar",
+        outcome: hasRecent ? "dump" : "unsupported",
+        recent: registrar.length,
+        entries: registrar.slice(0, 80).map((entry) => ({
+          packageName: entry.packageName,
+          ...(entry.reader !== undefined ? { reader: entry.reader } : {}),
+          signal: entry.signal,
+          at: entry.at,
+          toolsTotal: entry.tools.length,
+          tools: entry.tools.slice(0, 40),
+        })),
+        leakingRegistrars: leakingNames.slice(0, 60).map((tool) => ({ tool, owners: ownersOf(tool) })),
+      });
+    }
     if (leaking.length === 0) {
       diag.log({
         ...base,

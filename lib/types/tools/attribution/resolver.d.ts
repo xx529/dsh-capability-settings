@@ -65,6 +65,18 @@ export interface AttributionResolver {
     requestScan(): void;
     /** 诊断快照。 */
     snapshot(): ResolverSnapshot;
+    /**
+     * 诊断：最近 N 次 T0 捕获（tool / package / reader fiber），供 `phase:"registrar"`。
+     * 只读内存，不触发扫描；旧装配可不实现（调用方按可选处理）。
+     */
+    recentCaptures?(limit?: number): Array<{
+        tools: string[];
+        packageName: string;
+        at: number;
+        confidence: "high" | "medium";
+        signal: string;
+        reader?: string;
+    }>;
     dispose(): void;
 }
 /** T4：人工表（prefix/exact 旧值保留，保证旧客户端文案不变）。 */

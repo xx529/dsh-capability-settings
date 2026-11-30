@@ -89,6 +89,18 @@ export interface AttributionResolver {
   requestScan(): void;
   /** 诊断快照。 */
   snapshot(): ResolverSnapshot;
+  /**
+   * 诊断：最近 N 次 T0 捕获（tool / package / reader fiber），供 `phase:"registrar"`。
+   * 只读内存，不触发扫描；旧装配可不实现（调用方按可选处理）。
+   */
+  recentCaptures?(limit?: number): Array<{
+    tools: string[];
+    packageName: string;
+    at: number;
+    confidence: "high" | "medium";
+    signal: string;
+    reader?: string;
+  }>;
   dispose(): void;
 }
 
@@ -141,7 +153,19 @@ export function createAttributionResolver(deps: AttributionResolverDeps): Attrib
   const ctx = deps.ctx;
 
   /** 运行时捕获（T0；**不含** `mcp__*`）。 */
-  const runtime = new Map<string, { package: string; at: number; confidence: "high" | "medium"; hostInjected?: boolean }>();
+  const runtime = new Map<
+    string,
+    { package: string; at: number; confidence: "high" | "medium"; hostInjected?: boolean; reader?: string }
+  >();
+  /** 诊断：最近 N 次 T0 捕获（tool → package/reader/signal），供 registrar 日志。 */
+  const recent: Array<{
+    tools: string[];
+    packageName: string;
+    at: number;
+    confidence: "high" | "medium";
+    signal: string;
+    reader?: string;
+  }> = [];
   /** 运行时捕获的插件自注册 MCP 命名空间（T0'；只接受身份信号）。 */
   const runtimeNamespace = new Map<string, string>();
   /** 交叉校验识别出的注册拦截器包（兜底路径跳过；持久化到缓存）。 */
@@ -428,8 +452,19 @@ export function createAttributionResolver(deps: AttributionResolverDeps): Attrib
             at: capture.at,
             confidence: capture.confidence,
             ...(capture.hostInjected === true ? { hostInjected: true } : {}),
+            ...(capture.reader !== undefined ? { reader: capture.reader } : {}),
           });
         }
+        // 诊断：保留最近 200 次捕获（含 reader），供 `phase:"registrar"` 读取。
+        recent.push({
+          tools: [...capture.tools],
+          packageName: capture.packageName,
+          at: capture.at,
+          confidence: capture.confidence,
+          signal: capture.signal,
+          ...(capture.reader !== undefined ? { reader: capture.reader } : {}),
+        });
+        if (recent.length > 200) recent.shift();
         // T0'：命名空间只认**身份信号**（high）；`mcp__*` 不写工具归属。
         if (capture.confidence === "high") {
           for (const namespace of capture.namespaces) runtimeNamespace.set(namespace, capture.packageName);
@@ -814,6 +849,19 @@ export function createAttributionResolver(deps: AttributionResolverDeps): Attrib
     return enabled && (settling || (started && !scanDone && !cacheHit));
   }
 
+  /** 诊断：最近 N 次 T0 捕获（新→旧）。 */
+  function recentCaptures(limit = 100): Array<{
+    tools: string[];
+    packageName: string;
+    at: number;
+    confidence: "high" | "medium";
+    signal: string;
+    reader?: string;
+  }> {
+    const size = Math.max(1, Math.min(200, Math.floor(limit)));
+    return recent.slice(-size).reverse().map((entry) => ({ ...entry, tools: [...entry.tools] }));
+  }
+
   /** 诊断快照。 */
   function snapshot(): ResolverSnapshot {
     return {
@@ -832,6 +880,7 @@ export function createAttributionResolver(deps: AttributionResolverDeps): Attrib
       lastScanMs,
       cacheHit,
       runtimeAttached: t0Attached,
+      recentCaptures: recent.length,
       ...(suspects.size > 0 ? { interceptors: [...suspects] } : {}),
     };
   }

@@ -75,6 +75,8 @@ export interface ResolverSnapshot {
     interceptors?: string[];
     /** T0 监听是否已挂上（tools 服务就绪即挂）。 */
     runtimeAttached?: boolean;
+    /** 诊断：最近 T0 捕获条数（供 `phase:"registrar"` 判断有无可用记录）。 */
+    recentCaptures?: number;
 }
 /** 缓存文件里的单包扫描结果（不含绝对路径）。 */
 export interface CachedPackageScan {
