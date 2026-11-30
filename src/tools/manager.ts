@@ -71,6 +71,7 @@ import type { ToolsGlobalStore } from "./global-state.js";
 import { tableToolAttribution, type AttributionResolver } from "./attribution/resolver.js";
 import { displayNameOfPackage, legacyUnitOf } from "./attribution/unit-id.js";
 import type { ToolAttribution } from "./attribution/types.js";
+import { createDiagLogger, type DiagLogger } from "./diag.js";
 
 /** 结构化 logger 子集（与插件其它模块一致，缺省静默）。 */
 export interface ToolsLogger {
@@ -199,6 +200,8 @@ interface ToolsSessionRecord {
   queue: Promise<void>;
   /** 降级 warning 只打一次，避免 `tools/change` 刷新刷屏。 */
   restrictWarned?: boolean;
+  /** 诊断：本记录对应的 `agent/created` source（startup / resume / …）。 */
+  diagSource?: string;
   /** v28：预设工具 guard 降级 warning 只打一次。 */
   guardWarned?: boolean;
   /**
@@ -606,6 +609,51 @@ export interface ApplyForAgentResult {
   outcome: RestrictOutcome;
 }
 
+/** 诊断关注的关键单元（项目默认关闭项的代表）。 */
+const DIAG_UNITS = [
+  "dsh-to-figma",
+  "dsh-univer-office",
+  "dsh-remote",
+  "dsh-diff-approval",
+  "@local/dsh-popout-window",
+  "@deepseek-ai/dsh-mcp-resources",
+] as const;
+
+/** 诊断：关键单元在冻结 defaults 里的生效值（missing = 尚未冻结）。 */
+function diagDefaults(record: {
+  defaults: Map<string, CapabilityDefaults>;
+  globals?: Set<string>;
+}): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  for (const unit of DIAG_UNITS) {
+    const capability = record.defaults.get(unit);
+    out[unit] =
+      capability !== undefined
+        ? capability.effectiveDefaultEnabled
+        : record.globals?.has(unit) === true
+          ? "globals-off"
+          : "missing";
+  }
+  return out;
+}
+
+/** 诊断：按关注簇统计名字数量（不输出完整 deny 名单）。 */
+function diagNameCounts(names: readonly string[]): Record<string, number> {
+  const set = new Set(names);
+  const prefix = (value: string): number => names.filter((name) => name.startsWith(value)).length;
+  return {
+    figma: prefix("figma_"),
+    univer: prefix("univer_"),
+    rw: prefix("rw_"),
+    diff: set.has("diff_approval_annotate") ? 1 : 0,
+    popout: set.has("open_in_popout") ? 1 : 0,
+    mcpResources: names.filter(
+      (name) =>
+        name === "list_mcp_resources" || name === "list_mcp_resource_templates" || name === "read_mcp_resource",
+    ).length,
+  };
+}
+
 /**
  * 读取某 agent 当前**可见**的工具名（restrict 之后），即 dsh-context /
  * request-header 真正看到的那张表。
@@ -788,6 +836,8 @@ function agentToolSchemasFromView(
  */
 export function createToolsManager(ctx: any, deps: ToolsManagerDeps = {}): ToolsManager {
   const logger = deps.logger ?? ctx?.logger;
+  /** 可选诊断（默认关闭；开启后写 <dshHome>/logs/dsh-capability-diag.jsonl）。 */
+  const diag: DiagLogger = createDiagLogger();
   /** 全局 tools 访问器：优先依赖注入（测试），否则 root 视图。 */
   const globalTools = (): any => {
     if (deps.globalTools !== undefined) return deps.globalTools();
@@ -1068,7 +1118,11 @@ export function createToolsManager(ctx: any, deps: ToolsManagerDeps = {}): Tools
    * 记入 `unremovable`（own-layer scoped 注册，宿主契约决定 restrict 管不到），
    * 不再每步重试。
    */
-  async function verifyRecord(record: ToolsSessionRecord, agent: any): Promise<void> {
+  async function verifyRecord(
+    record: ToolsSessionRecord,
+    agent: any,
+    meta: { turn?: unknown; step?: unknown } = {},
+  ): Promise<void> {
     if (disposed) return;
     if (record.agent !== agent) rebindRecord(record, agent);
     // 恢复会话时 header.cwd 可能晚于 agent/created 就绪：同步后再求差集，
@@ -1085,9 +1139,25 @@ export function createToolsManager(ctx: any, deps: ToolsManagerDeps = {}): Tools
     }
     const agentTools = record.agent?.ctx?.get?.("tools");
     const visible = visibleToolNames(agentTools, record.agent);
-    if (visible === undefined) return;
+    const base = {
+      phase: "verify",
+      sessionId: record.agent?.id,
+      source: record.diagSource,
+      turn: meta.turn,
+      step: meta.step,
+      cwd: record.cwd,
+      agentSame: record.agent === agent,
+      visible: visible?.length ?? null,
+    } as const;
+    if (visible === undefined) {
+      diag.log({ ...base, outcome: "no-visible-tools" });
+      return;
+    }
     const signature = visible.join("\u0000");
-    if (record.verifySignature === signature && record.verifyClean === true) return;
+    if (record.verifySignature === signature && record.verifyClean === true) {
+      diag.log({ ...base, outcome: "cached-clean" });
+      return;
+    }
     const unitOf = new Map<string, string>();
     const missing: string[] = [];
     for (const name of visible) {
@@ -1105,6 +1175,13 @@ export function createToolsManager(ctx: any, deps: ToolsManagerDeps = {}): Tools
       ([name, unit]) => !record.unremovable.has(name) && !effectiveEnabledFor(unit, toggles, record.defaults, record.globals),
     );
     if (leaking.length === 0) {
+      diag.log({
+        ...base,
+        outcome: "no-leaking",
+        units: unitOf.size,
+        defaults: diagDefaults(record),
+        appliedDeny: record.appliedDeny.length,
+      });
       record.verifySignature = signature;
       record.verifyClean = true;
       return;
@@ -1123,6 +1200,23 @@ export function createToolsManager(ctx: any, deps: ToolsManagerDeps = {}): Tools
     // 提交后仍在可见表里：宿主 restrict 只过滤继承层，scoped 注册保持可见。
     const after = new Set(visibleToolNames(agentTools, record.agent) ?? []);
     const still = leaking.filter(([name]) => after.has(name));
+    diag.log({
+      ...base,
+      outcome: "submitted",
+      units: unitOf.size,
+      leaking: leaking.length,
+      leakingCounts: diagNameCounts(leaking.map(([name]) => name)),
+      leakingSample: leaking.slice(0, 6).map(([name]) => name),
+      deny: deny.length,
+      denyCounts: diagNameCounts(deny),
+      denyState: outcome.state,
+      denyError: outcome.error,
+      appliedDeny: record.appliedDeny.length,
+      still: still.length,
+      stillSample: still.slice(0, 6).map(([name]) => name),
+      unremovable: record.unremovable.size,
+      defaults: diagDefaults(record),
+    });
     if (still.length === 0) {
       record.verifySignature = signature;
       record.verifyClean = true;
@@ -1345,6 +1439,19 @@ export function createToolsManager(ctx: any, deps: ToolsManagerDeps = {}): Tools
 
     record.configKey = configKey;
     record.restrictions = [...restrictStates, ...guardStates];
+    diag.log({
+      phase: "applyRecord",
+      sessionId,
+      source: record.diagSource,
+      cwd: record.cwd,
+      units: enumeration.units.length,
+      enumErrors: enumeration.errors.length,
+      targets: targets.map((target) => target.unit),
+      appliedDeny: record.appliedDeny.length,
+      denyCounts: diagNameCounts(record.appliedDeny),
+      restrictions: record.restrictions,
+      defaults: diagDefaults(record),
+    });
   }
 
   /**
@@ -1424,7 +1531,7 @@ export function createToolsManager(ctx: any, deps: ToolsManagerDeps = {}): Tools
    * 会话开关」在首轮工具表组装完成之后才落下——新会话第一轮拿到全量工具。
    * 存量补挂（插件加载时 agents.list()）忽略返回值即可（内部已 catch）。
    */
-  function mountAgent(agent: any): Promise<void> | void {
+  function mountAgent(agent: any, source?: string): Promise<void> | void {
     if (agent?.ctx === undefined || agent?.id === undefined) return;
     const existing = sessions.get(agent.id);
     if (existing !== undefined) {
@@ -1432,6 +1539,7 @@ export function createToolsManager(ctx: any, deps: ToolsManagerDeps = {}): Tools
       // ctx，必须重绑并把 restrict 应用到新作用域，不能因「已有记录」直接返回。
       if (existing.agent === agent) return;
       rebindRecord(existing, agent);
+      if (source !== undefined) existing.diagSource = source;
       return scheduleRefresh(existing).catch((error) => {
         logger?.warn?.(`capability-panel: Tools restrict sweep failed for session ${agent.id}: ${String(error)}`);
       });
@@ -1448,6 +1556,7 @@ export function createToolsManager(ctx: any, deps: ToolsManagerDeps = {}): Tools
       recentDenyKeys: [],
       restrictions: [],
       unremovable: new Set<string>(),
+      diagSource: source ?? "startup-list",
       queue: Promise.resolve(),
       defaults: new Map(),
     };
@@ -1462,7 +1571,7 @@ export function createToolsManager(ctx: any, deps: ToolsManagerDeps = {}): Tools
 
   // —— 生命周期监听（与 mcp loader 同款）——
   if (typeof ctx?.on === "function") {
-    const offCreated = ctx.on("agent/created", (payload: any) => mountAgent(payload?.agent));
+    const offCreated = ctx.on("agent/created", (payload: any) => mountAgent(payload?.agent, payload?.source));
     if (typeof offCreated === "function") listeners.push(offCreated as () => void);
     const offDisposed = ctx.on("agent/disposed", (payload: any) => {
       const sessionId = payload?.agent?.id;
@@ -1485,7 +1594,18 @@ export function createToolsManager(ctx: any, deps: ToolsManagerDeps = {}): Tools
         const sessionId = typeof agent?.id === "string" ? agent.id : undefined;
         if (!disposed && sessionId !== undefined) {
           const record = sessions.get(sessionId);
-          if (record !== undefined) await verifyRecord(record, agent);
+          if (record !== undefined) {
+            diag.log({
+              phase: "pre-step",
+              sessionId,
+              source: record.diagSource,
+              turn: payload?.turn,
+              step: payload?.step,
+            });
+            await verifyRecord(record, agent, { turn: payload?.turn, step: payload?.step });
+          } else {
+            diag.log({ phase: "pre-step", sessionId, outcome: "no-record" });
+          }
         }
       } catch (error) {
         logger?.warn?.(`capability-panel: Tools 请求前复核失败：${errMessage(error)}`);
@@ -1496,7 +1616,7 @@ export function createToolsManager(ctx: any, deps: ToolsManagerDeps = {}): Tools
   }
   // 插件加载时已经存活的 agent（resume / 历史 session）补应用。
   try {
-    for (const agent of ctx?.get?.("agents")?.list?.() ?? []) mountAgent(agent);
+    for (const agent of ctx?.get?.("agents")?.list?.() ?? []) mountAgent(agent, "startup-list");
   } catch {
     /* agents 服务不可用：按无存量会话处理 */
   }
