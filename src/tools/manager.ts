@@ -72,6 +72,7 @@ import { tableToolAttribution, type AttributionResolver } from "./attribution/re
 import { displayNameOfPackage, legacyUnitOf } from "./attribution/unit-id.js";
 import type { ToolAttribution } from "./attribution/types.js";
 import { createDiagLogger, type DiagLogger } from "./diag.js";
+import { createHostScopeResolver, type HostScopeResolver } from "../shared/host-scope.js";
 
 /** 结构化 logger 子集（与插件其它模块一致，缺省静默）。 */
 export interface ToolsLogger {
@@ -654,6 +655,34 @@ function diagNameCounts(names: readonly string[]): Record<string, number> {
   };
 }
 
+/** 诊断：一层 tools 表的名字（防御性，宿主内部结构可能变化）。 */
+function diagLayerNames(layer: any): string[] {
+  try {
+    const entries = layer?.tools?.entries?.();
+    if (entries === undefined) return [];
+    const out: string[] = [];
+    for (const [name] of entries) {
+      if (typeof name === "string" && name.length > 0) out.push(name);
+    }
+    return out;
+  } catch {
+    return [];
+  }
+}
+
+/** 诊断：一层 restrictions 的 deny / allow 大小。 */
+function diagLayerRestrictions(layer: any): Array<{ deny: number; allow: number }> {
+  try {
+    const out: Array<{ deny: number; allow: number }> = [];
+    for (const filter of layer?.restrictions?.values?.() ?? []) {
+      out.push({ deny: filter?.deny?.size ?? 0, allow: filter?.allow?.size ?? 0 });
+    }
+    return out;
+  } catch {
+    return [];
+  }
+}
+
 /**
  * 读取某 agent 当前**可见**的工具名（restrict 之后），即 dsh-context /
  * request-header 真正看到的那张表。
@@ -662,11 +691,13 @@ function diagNameCounts(names: readonly string[]): Record<string, number> {
  * deny 计算；「配置要求关闭的工具是否真的不在工具表里」必须读宿主当前视图，
  * 不能再用枚举结果自证（否则枚举漏项时永远发现不了残留）。
  */
-function visibleToolNames(agentTools: any, agent: any): string[] | undefined {
+function visibleToolNames(agentTools: any, scopeKey: any): string[] | undefined {
   if (typeof agentTools?.schemas !== "function") return undefined;
   let schemas: unknown;
   try {
-    schemas = agentTools.schemas(agent);
+    // scopeKey 必须是宿主 `dsh-scope` 的 scope key（不是 agent 对象）：
+    // 传对象会让 `chainLayers()` 为空、`view()` 退回 global 且不应用 restrictions。
+    schemas = scopeKey === undefined ? agentTools.schemas() : agentTools.schemas(scopeKey);
   } catch {
     return undefined;
   }
@@ -838,6 +869,8 @@ export function createToolsManager(ctx: any, deps: ToolsManagerDeps = {}): Tools
   const logger = deps.logger ?? ctx?.logger;
   /** 可选诊断（默认关闭；开启后写 <dshHome>/logs/dsh-capability-diag.jsonl）。 */
   const diag: DiagLogger = createDiagLogger();
+  /** 宿主 scope key 解析器（修正 schemas(scope) 的传参）。 */
+  const hostScope: HostScopeResolver = createHostScopeResolver(ctx);
   /** 全局 tools 访问器：优先依赖注入（测试），否则 root 视图。 */
   const globalTools = (): any => {
     if (deps.globalTools !== undefined) return deps.globalTools();
@@ -1138,7 +1171,10 @@ export function createToolsManager(ctx: any, deps: ToolsManagerDeps = {}): Tools
       record.verifyClean = undefined;
     }
     const agentTools = record.agent?.ctx?.get?.("tools");
-    const visible = visibleToolNames(agentTools, record.agent);
+    // 宿主 scopeOf(agent.ctx) 取真实 scope key；解析失败才退回无参（global）并标注。
+    await hostScope.ready();
+    const scopeKey = hostScope.scopeOf(record.agent?.ctx);
+    const visible = visibleToolNames(agentTools, scopeKey);
     const base = {
       phase: "verify",
       sessionId: record.agent?.id,
@@ -1147,6 +1183,7 @@ export function createToolsManager(ctx: any, deps: ToolsManagerDeps = {}): Tools
       step: meta.step,
       cwd: record.cwd,
       agentSame: record.agent === agent,
+      scopeKeyResolved: scopeKey !== undefined,
       visible: visible?.length ?? null,
     } as const;
     if (visible === undefined) {
@@ -1174,6 +1211,44 @@ export function createToolsManager(ctx: any, deps: ToolsManagerDeps = {}): Tools
     const leaking = [...unitOf].filter(
       ([name, unit]) => !record.unremovable.has(name) && !effectiveEnabledFor(unit, toggles, record.defaults, record.globals),
     );
+    // 诊断：残留到底在 global / 继承 / own，以及 restrict 是否落在 header 视图的 scope。
+    if (diag.enabled) {
+      const leakingNames = leaking.map(([name]) => name);
+      const layers = agentTools?.layers;
+      if (layers === null || typeof layers !== "object") {
+        diag.log({ ...base, phase: "layers", outcome: "no-layers", leaking: leakingNames.length });
+      } else {
+        const ownLayer =
+          scopeKey !== undefined && typeof layers.peek === "function" ? layers.peek(scopeKey) : undefined;
+        const chain: any[] =
+          scopeKey !== undefined && typeof layers.chainLayers === "function" ? layers.chainLayers(scopeKey) : [];
+        const inheritedLayers = chain.filter((layer) => layer !== ownLayer);
+        const globalNames = diagLayerNames(layers.global);
+        const ownNames = diagLayerNames(ownLayer);
+        const inheritedNames = [...new Set(inheritedLayers.flatMap((layer) => diagLayerNames(layer)))];
+        const inLayer = (names: string[]): string[] => leakingNames.filter((name) => names.includes(name));
+        diag.log({
+          ...base,
+          phase: "layers",
+          outcome: "dump",
+          leaking: leakingNames.length,
+          global: globalNames.length,
+          own: ownNames.length,
+          inherited: inheritedNames.length,
+          leakingInGlobal: inLayer(globalNames).length,
+          leakingInOwn: inLayer(ownNames).length,
+          leakingInInherited: inLayer(inheritedNames).length,
+          leakingInGlobalSample: inLayer(globalNames).slice(0, 8),
+          leakingInOwnSample: inLayer(ownNames).slice(0, 8),
+          inheritedLayers: inheritedLayers.map((layer, index) => ({
+            index,
+            tools: diagLayerNames(layer).length,
+            restrictions: diagLayerRestrictions(layer),
+          })),
+          ownRestrictions: diagLayerRestrictions(ownLayer),
+        });
+      }
+    }
     if (leaking.length === 0) {
       diag.log({
         ...base,

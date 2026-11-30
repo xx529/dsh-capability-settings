@@ -71,6 +71,7 @@ import type { ImportsManager } from "../imports/manager.js";
 import type { SessionStateStore } from "../session-state.js";
 import type { McpRestrictionView, McpServerEntry, McpStatusView } from "./types.js";
 import { applyRestrictWithRetry, TOOLS_RESTRICT_SCOPED_VISIBLE } from "../tools/restrict.js";
+import { createHostScopeResolver, type HostScopeResolver } from "../shared/host-scope.js";
 
 /**
  * 全局层在状态视图里的哨兵 sessionId（不是真实 session）。`*` 不在任何
@@ -477,6 +478,8 @@ export function createMcpLoader(ctx: any, deps: McpLoaderDeps = {}): McpLoader {
 
   const logger = ctx.logger ?? console;
   const mcpClient = createMcpClientResolver(ctx);
+  /** 宿主 scope key 解析器（修正 schemas(scope) 的传参）。 */
+  const hostScope: HostScopeResolver = createHostScopeResolver(ctx);
 
   /** 全局层当前这一代的 fiber 与挂载结果（全应用共享，不属于任何 session）。 */
   let globalFibers: MountedFiber[] = [];
@@ -917,11 +920,12 @@ export function createMcpLoader(ctx: any, deps: McpLoaderDeps = {}): McpLoader {
   }
 
   /** 读取某 agent 当前**可见**的工具名（restrict 之后；pre-step 复核用）。 */
-  function visibleToolNames(agentTools: any, agent: any): string[] | undefined {
+  function visibleToolNames(agentTools: any, scopeKey: any): string[] | undefined {
     if (typeof agentTools?.schemas !== "function") return undefined;
     let schemas: unknown;
     try {
-      schemas = agentTools.schemas(agent);
+      // scopeKey 必须是宿主 `dsh-scope` 的 scope key（不是 agent 对象）。
+      schemas = scopeKey === undefined ? agentTools.schemas() : agentTools.schemas(scopeKey);
     } catch {
       return undefined;
     }
@@ -1011,7 +1015,9 @@ export function createMcpLoader(ctx: any, deps: McpLoaderDeps = {}): McpLoader {
     if (targets.length === 0) return;
     const tools = record.agent?.ctx?.get?.("tools");
     if (typeof tools?.restrict !== "function") return;
-    const visible = visibleToolNames(tools, record.agent);
+    await hostScope.ready();
+    const scopeKey = hostScope.scopeOf(record.agent?.ctx);
+    const visible = visibleToolNames(tools, scopeKey);
     if (visible === undefined) return;
     const signature = visible.join("\u0000");
     if (record.verifySignature === signature && record.verifyClean === true) return;
