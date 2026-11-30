@@ -651,10 +651,21 @@ skill 文件自己的 frontmatter，由宿主的文件 watcher + 目录重发布
 - 工具集会变（MCP 连上、插件懒加载）：监听 `tools/change` 后微任务合并重算，
   deny 名单与上一代等价时直接短路（`restrict` 自身也会触发 `tools/change`，
   短路是刷新不形成循环的关键）。
-- **降级**：旧外壳 / 环境没有 `tools.restrict` → `tools.list` 提前返回
-  `lockedReason`，开关从一开始就置灰；名单为空（工具尚未注册）→ 不调用 restrict、
-  状态记 `skipped`；restrict 抛错 → 状态 `failed` + warning，**不阻断**其它开关
-  和另两域。工具注册表读不到 / 抛错 → Tools 页空态 + 说明，Skills / MCP 不受影响。
+- **请求前复核（收敛兜底）**：agent 创建时工具注册表往往还没稳定（桌面实测首轮
+  只有 29–33 个工具，插件 / MCP 随后注册）。`tools/change` 之后、宿主组装
+  `request/header` 之前，`agent/pre-step` 会用**当前真实可见工具表**
+  （`tools.schemas(agent)`）按配置投影重新求差集：发现「配置要求关闭却仍可见」
+  就把名字补进 deny 再提交。幂等：工具表稳定时只做一次只读扫描（按可见表指纹
+  缓存），无残留不写 restrict。会话重建（resume / 重启）时同一 sessionId 的新
+  agent ctx 会重绑记录并重新应用，不会因为「已有记录」沿用旧 ctx 的屏蔽。
+- **降级 / 状态语义**：旧外壳 / 环境没有 `tools.restrict` → `tools.list` 提前返回
+  `lockedReason`，开关从一开始就置灰；名单为空（工具尚未注册）→ 不调用 restrict，
+  状态记 **`pending`**（等注册后由 `tools/change` / pre-step 自动重试，面板显示
+  「待生效」）；宿主管不了（没有 restrict / 名字被拒绝）→ `skipped`；restrict
+  抛错，或提交后工具仍在本会话作用域可见（scoped 注册，restrict 按契约只过滤
+  继承层）→ `failed` + warning，**不阻断**其它开关和另两域。会话卡片的状态标签
+  可点击触发 `tools.retry`（幂等复核）。工具注册表读不到 / 抛错 → Tools 页空态
+  + 说明，Skills / MCP 不受影响。
   `tools-global.json` 缺失 / 损坏 / 未知 version → 按"全部启用"降级并 warning；
   已卸载插件残留的 unit id 读取时忽略（不删文件里的用户数据）。
 - **注册在 agent 自身层的插件工具不会出现**：`tools.restrict` 只能过滤"继承层"，
@@ -793,6 +804,8 @@ skill 文件自己的 frontmatter，由宿主的文件 watcher + 目录重发布
   项目卸载，所以按 session 在该 agent 作用域上 deny 掉
   `mcp__<serverName>__*`——全局配置不动、其他项目不受影响；宿主不提供
   `restrict` 时降级（记 warning + 状态标 `skipped`，工具对本会话仍可见）；
+  server 尚未连接 / 工具尚未注册时状态记 **`pending`**（不是 `skipped`）：
+  保留上一代 restrict，等 `tools/change` 或每轮 `agent/pre-step` 复核自动重试；
   **同时遮蔽该 server 的「服务器指令」系统提示词段**（见下文「实现细节」的
   `applyPromptShadows`）：全局实例被本会话关掉后，指令段也不再进入本会话的
   系统提示词；
@@ -1175,7 +1188,10 @@ skill 文件自己的 frontmatter，由宿主的文件 watcher + 目录重发布
   时把该插件当前全部可继承工具名放进同一条 `deny`——**与 MCP 的 restrict 是两条
   独立 restriction**，宿主侧按交集合并，各自持有 disposer、各自幂等短路；不得合并
   成一条（否则任一方重算都要动对方名单，`tools/change` 易互相触发）。`tools/change`
-  时会重算（restrict 只能按当前已注册名字屏蔽，首轮名单可能漏掉后注册的工具）。
+  时会重算（restrict 只能按当前已注册名字屏蔽，首轮名单可能漏掉后注册的工具）；
+  每轮 `agent/pre-step` 再按**真实可见工具表**复核一次（见「Tools（插件工具）」的
+  请求前复核）——`tools/change` 的 `appliedDeny` 短路只代表「名单没变」，不代表
+  「配置要求关闭的工具已经不在表里」，两者必须分开判断。
 - **`tools.inspect` 按需拉 schema、`tools.list` 保持轻量**：`schemas()` 里的
   `parameters` 不塞进 list（首屏每会话都会拉 list）；详情选中插件时才调
   `tools.inspect {unit}`，复用与 list 同一份枚举/归属逻辑（不二次扫描、不漂移），

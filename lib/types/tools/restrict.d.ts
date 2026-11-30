@@ -21,6 +21,21 @@ export declare const TOOLS_RESTRICT_UNAVAILABLE = "\u5BBF\u4E3B tools \u670D\u52
 /** 名单为空（工具尚未注册 / 已全部注销）时的降级说明。 */
 export declare const TOOLS_RESTRICT_NO_TOOLS = "\u8BE5\u5355\u5143\u5F53\u524D\u6CA1\u6709\u5DF2\u6CE8\u518C\u7684\u5168\u5C40\u5DE5\u5177\uFF08\u53EF\u80FD\u5C1A\u672A\u52A0\u8F7D\uFF09\uFF0C\u672C\u6B21\u672A\u8C03\u7528 restrict";
 /**
+ * 配置要求关闭、但当前工具表里还没有可提交的名字（注册表未稳定）。
+ *
+ * 与 `skipped` 的区别：`skipped` = 宿主管不了（没有 restrict / 名字被宿主拒绝），
+ * `pending` = 现在算不出名单，但**工具注册后应自动重试**。面板据此解释
+ * 「已禁用但尚未生效」而不是误报成不可用。
+ */
+export declare const TOOLS_RESTRICT_PENDING = "\u914D\u7F6E\u8981\u6C42\u5173\u95ED\u7684\u5355\u5143\u5F53\u524D\u6CA1\u6709\u5DF2\u6CE8\u518C\u5DE5\u5177\uFF08\u63D2\u4EF6/MCP \u5C1A\u672A\u6CE8\u518C\u5B8C\u6210\uFF09\uFF0C\u5DF2\u6392\u961F\u7B49\u5F85\u6CE8\u518C\u540E\u81EA\u52A8\u91CD\u8BD5";
+/**
+ * 提交了 deny、复核时工具仍可见：名字注册在**本会话自己的作用域**（own-layer），
+ * 宿主契约规定 `restrict` 只过滤继承层，scoped 注册保持可见。
+ *
+ * 这类残留无法从工具表移除，只能如实标注（不再每一轮重复提交同一批名字）。
+ */
+export declare const TOOLS_RESTRICT_SCOPED_VISIBLE = "\u8BE5\u5DE5\u5177\u6CE8\u518C\u5728\u672C\u4F1A\u8BDD\u4F5C\u7528\u57DF\uFF0C\u5BBF\u4E3B restrict \u53EA\u8FC7\u6EE4\u7EE7\u627F\u5C42\uFF0C\u65E0\u6CD5\u4ECE\u5DE5\u5177\u8868\u79FB\u9664";
+/**
  * v28：预设（agent-scope）工具被工作区默认关闭时，执行层 guard 的拒绝文案。
  *
  * `tools.restrict` 无法屏蔽 agent 自身层注册（宿主契约），因此这类单元改用
@@ -30,7 +45,7 @@ export declare const PRESET_TOOL_DISABLED_REASON = "\u8BE5\u5DE5\u5177\u5728\u62
 /** v28：宿主未提供 `tools.guard` 时预设工具的降级说明。 */
 export declare const TOOLS_GUARD_UNAVAILABLE = "\u5BBF\u4E3B tools \u670D\u52A1\u672A\u63D0\u4F9B guard()\uFF0C\u65E0\u6CD5\u5728\u672C\u4F1A\u8BDD\u62D2\u7EDD\u5DF2\u5173\u95ED\u7684\u9884\u8BBE\u5DE5\u5177";
 /** 一次 restrict 的结果状态（与 `McpRestrictionView.state` 同口径）。 */
-export type ToolsRestrictionState = "applied" | "skipped" | "failed";
+export type ToolsRestrictionState = "applied" | "pending" | "skipped" | "failed";
 /** restrict 执行结果（`deny` 是实际提交的名单，供幂等短路比对）。 */
 export interface RestrictOutcome {
     state: ToolsRestrictionState;

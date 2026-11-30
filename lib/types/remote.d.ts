@@ -192,6 +192,11 @@ export interface PanelRpcService {
          * 会话首屏的开关仍走 `tools.setSessionEnabled`（只写本会话覆盖、即时生效）。
          */
         setGlobalEnabled(input: unknown): Promise<unknown>;
+        /**
+         * 手动重试：`{sessionId}` → `{ok:true, applied}` / `{ok:false, errors}`。
+         * 复核「配置投影 + 当前工具表」，供面板 pending/failed 状态触发。
+         */
+        retry(input: unknown): Promise<unknown>;
     };
     /**
      * R1 批量端点：三域一次开关（Skills / MCP / Tools），幂等、按会话串行、

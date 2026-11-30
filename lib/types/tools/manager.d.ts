@@ -127,6 +127,18 @@ export interface ToolsManager {
      * 会话首屏的开关仍走 {@link setSessionEnabled}（只写本会话覆盖，即时生效）。
      */
     setGlobalEnabled(input: unknown): Promise<ToolsSetGlobalResult>;
+    /**
+     * 手动重试：按「配置投影 + 当前工具表」复核一次该会话的生效状态。
+     *
+     * 正常路径由 `tools/change` 与 `agent/pre-step` 自动收敛；本方法是面板上
+     * `pending` / `failed` 的可触发入口（幂等，无残留时不重复提交）。
+     * 返回 `applied` = 复核后仍在生效的 deny 工具数（0 = 没有需要关闭的工具）。
+     */
+    retry(input: unknown): Promise<{
+        ok: boolean;
+        applied?: number;
+        errors?: string[];
+    }>;
     /** 本会话的显式开关快照（诊断；键带 `plugin:` 前缀）。 */
     sessionToggleState(sessionId?: string): Record<string, boolean>;
     /**

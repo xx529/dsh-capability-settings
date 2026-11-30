@@ -178,6 +178,15 @@ R2 的实现任务在第一批完成后另立（建议 Lead 建 `task-10`，`blo
 - **因此"注册在 agent 自身层的插件工具"不会出现在 Tools 域**：它们是"枚举不到 → 不显示"，不是"显示但置灰"。这与 UX §5.4「无法 restrict 的插件开关置灰」**不完全一致**，属于本批的**规格修正**（见 §11-R5、§10.4 TU-11 的走查改法）。
 - 作用域/继承语义：Tools 域**无项目 / 工作区维度**（UX v1.8 §2.4 域边界 / §2.5 Tools 页 / §5.3）。全局工具注册与项目无关。**开关有两层但不含项目维度**：能力面板 = 全局默认；会话首屏/「能力」Tab = 本会话覆盖（A11）。`tools.list` 因此不需要 `cwd`。
 - 工具集变化：监听 `tools/change`（loader `:593-602` 同款）→ 微任务合并 → 重算（新增/消失的插件单元、deny 名单变化）。
+- **v31 补强（默认 restrict 收敛）**：`tools/change` 可能迟到或枚举源漏项，不能把
+  「名单没变」当成「配置要求关闭的工具已不在表里」。因此：
+  1. 预设层枚举走 `view(agent).knownNames`（pre-restriction 全量名字），
+     `layers.chainLayers(agent)` 只作补充（真实 scope key 是 AgentLoop 实例，
+     chain 解析可能拿不到）；
+  2. `agent/pre-step` 每步用**真实可见工具表** `tools.schemas(agent)` 按配置投影
+     重新求差集，有残留就补提交 deny；无残留时只做一次只读扫描；
+  3. 会话重建（resume / 重启）时同一 sessionId 的新 agent ctx 会重绑记录；
+  4. 空注册表不再释放旧 restrict，状态记 `pending` 等待自动重试。
 - `schemas()` 调用失败/服务缺失（headless/旧外壳）：`tools.list` 返回 `{units:[],errors:[...]}`，面板显示空态 + 说明；**不阻断**其它两域。
 
 ### 2.3 与 R2 的关系（一句话）
@@ -529,8 +538,12 @@ deny    = ∪ unit.tools[].name
 
 - `effective=false` 来自**两层组合**：会话覆盖 `false`，或（无覆盖时）全局默认关闭。派生/继承（R2）以后复用同一纯函数 `computeTargets`。
 - 名字必须来自**当前全局视图**：`restrict` 对未知/scope-local 名字直接抛错（证据 §3.1 第 3 条）；因此 deny 每次重算、**持久化只存 unit id，不存工具名**（插件升级增减工具后自动跟随）。
-- 空名单 → **不调用** restrict（空 filter 抛错），状态 `skipped` + `TOOLS_RESTRICT_NO_TOOLS`。
-- 名单与上一代等价 → 直接返回（幂等短路；`tools.restrict` 自身触发 `tools/change`，这条短路是刷新不形成循环的关键）。
+- 空名单 → **不调用** restrict（空 filter 抛错），状态 **`pending`** +
+  `TOOLS_RESTRICT_PENDING`（注册表未稳定，等 `tools/change` / pre-step 自动重试；
+  不再当成 `skipped`「宿主管不了」）。
+- 名单与上一代等价 → 直接返回（幂等短路；`tools.restrict` 自身触发 `tools/change`，
+  这条短路是刷新不形成循环的关键）。**但短路只代表名单一致**：配置要求关闭的工具
+  是否真的不在表里，由 `agent/pre-step` 的可见表差集复核（见 §2.2 v31 补强）。
 - 失败 → `state:"failed"` + warn（每会话只告警一次）；**不影响**其它开关与 UI。
 - 释放：`releaseRestrictions` 先 dispose 全部旧 disposer 再提交新名单；插件卸载时 `dispose()` 也会 best-effort 释放（避免"插件已卸载、工具仍被隐藏"的 ghost restrict）。
 

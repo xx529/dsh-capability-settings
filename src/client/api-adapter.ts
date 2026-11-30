@@ -584,6 +584,17 @@ export function createPanelApi(deps: AdapterDeps): CapabilityPanelApi {
         if (!result.ok) throw new Error(result.errors.join("; "));
         return { ok: true as const, applied: typeof result.applied === "number" ? result.applied : input.units.length };
       },
+
+      /** 手动复核 pending/failed：幂等，只补交「配置要求关闭但工具仍可见」的差集。 */
+      async retry(input) {
+        const sessionId = input?.sessionId ?? deps.sessionId;
+        if (sessionId === undefined) throw new Error("tools.retry 需要当前会话");
+        const result = unwrap(await rpc("tools.retry", { sessionId })) as
+          | { ok: true; applied?: unknown }
+          | { ok: false; errors: string[] };
+        if (!result.ok) throw new Error(result.errors.join("; "));
+        return { ok: true as const, applied: typeof result.applied === "number" ? result.applied : 0 };
+      },
     },
 
     prompt: {
@@ -1152,7 +1163,10 @@ function toToolsList(value: unknown): ClientToolsList {
       const enabled = typeof unit.enabled === "boolean" ? unit.enabled : (legacyEnabled ?? defaultEnabled);
       const restriction = (unit.restriction ?? {}) as Record<string, unknown>;
       const restrictionState =
-        restriction.state === "applied" || restriction.state === "skipped" || restriction.state === "failed"
+        restriction.state === "applied" ||
+        restriction.state === "pending" ||
+        restriction.state === "skipped" ||
+        restriction.state === "failed"
           ? restriction.state
           : undefined;
       const projected: ClientToolsUnit = {

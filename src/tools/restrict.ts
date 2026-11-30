@@ -28,6 +28,23 @@ export const TOOLS_RESTRICT_UNAVAILABLE =
 export const TOOLS_RESTRICT_NO_TOOLS = "该单元当前没有已注册的全局工具（可能尚未加载），本次未调用 restrict";
 
 /**
+ * 配置要求关闭、但当前工具表里还没有可提交的名字（注册表未稳定）。
+ *
+ * 与 `skipped` 的区别：`skipped` = 宿主管不了（没有 restrict / 名字被宿主拒绝），
+ * `pending` = 现在算不出名单，但**工具注册后应自动重试**。面板据此解释
+ * 「已禁用但尚未生效」而不是误报成不可用。
+ */
+export const TOOLS_RESTRICT_PENDING = "配置要求关闭的单元当前没有已注册工具（插件/MCP 尚未注册完成），已排队等待注册后自动重试";
+
+/**
+ * 提交了 deny、复核时工具仍可见：名字注册在**本会话自己的作用域**（own-layer），
+ * 宿主契约规定 `restrict` 只过滤继承层，scoped 注册保持可见。
+ *
+ * 这类残留无法从工具表移除，只能如实标注（不再每一轮重复提交同一批名字）。
+ */
+export const TOOLS_RESTRICT_SCOPED_VISIBLE = "该工具注册在本会话作用域，宿主 restrict 只过滤继承层，无法从工具表移除";
+
+/**
  * v28：预设（agent-scope）工具被工作区默认关闭时，执行层 guard 的拒绝文案。
  *
  * `tools.restrict` 无法屏蔽 agent 自身层注册（宿主契约），因此这类单元改用
@@ -39,7 +56,7 @@ export const PRESET_TOOL_DISABLED_REASON = "该工具在所属工作区已关闭
 export const TOOLS_GUARD_UNAVAILABLE = "宿主 tools 服务未提供 guard()，无法在本会话拒绝已关闭的预设工具";
 
 /** 一次 restrict 的结果状态（与 `McpRestrictionView.state` 同口径）。 */
-export type ToolsRestrictionState = "applied" | "skipped" | "failed";
+export type ToolsRestrictionState = "applied" | "pending" | "skipped" | "failed";
 
 /** restrict 执行结果（`deny` 是实际提交的名单，供幂等短路比对）。 */
 export interface RestrictOutcome {
@@ -90,7 +107,7 @@ export function applyRestrict(agentTools: any, deny: readonly string[]): Restric
   }
   if (deny.length === 0) {
     // 契约规定空 filter 抛错，且没有工具可屏蔽时 restrict 也无意义。
-    return { state: "skipped", deny: [], error: TOOLS_RESTRICT_NO_TOOLS };
+    return { state: "pending", deny: [], error: TOOLS_RESTRICT_PENDING };
   }
   try {
     // 必须由 agent.ctx 调用：restrict 按调用方作用域生效（契约原文见模块头）。
@@ -138,7 +155,7 @@ export function applyRestrictWithRetry(agentTools: any, deny: readonly string[])
   let last: RestrictOutcome = { state: "skipped", deny: [] };
   for (let attempt = 0; attempt <= RESTRICT_RETRY_LIMIT; attempt += 1) {
     if (remaining.size === 0) {
-      return { state: "skipped", deny: [], error: TOOLS_RESTRICT_NO_TOOLS };
+      return { state: "pending", deny: [], error: TOOLS_RESTRICT_PENDING };
     }
     const current = [...remaining].sort((a, b) => a.localeCompare(b));
     last = applyRestrict(agentTools, current);

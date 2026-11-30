@@ -141,7 +141,7 @@ export interface ToolsUnitView {
     lockedReason?: string;
     /** 上一次 restrict（宿主 / 预设为执行层 guard）的降级状态（仅传了 sessionId 时）。 */
     restriction?: {
-        state: "applied" | "skipped" | "failed";
+        state: "applied" | "pending" | "skipped" | "failed";
         error?: string;
     };
     /**

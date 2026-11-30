@@ -114,6 +114,17 @@ export interface ToolRow {
     lockedReason?: string;
     /** true = 宿主注入单元：来源标签用；v29.2 起同样可按会话开关。 */
     hostInjected?: boolean;
+    /**
+     * 本会话 restrict 的生效状态（`tools.list` 的 additive 字段）。
+     *
+     * `pending` = 配置要求关闭但工具尚未注册（等注册后自动重试）；`failed` =
+     * 提交后被宿主拒绝 / 工具注册在本会话作用域（restrict 管不到）。卡片据此
+     * 显示「待生效 / 未生效」并可点击重试。
+     */
+    restriction?: {
+        state: "applied" | "pending" | "skipped" | "failed";
+        error?: string;
+    };
 }
 export type Row = SkillRow | McpRow | ToolRow;
 /** 来源筛选分组。 */
@@ -162,10 +173,12 @@ export declare function buildMcpRows(snapshot: CapabilitySnapshot, pending: Reco
  * `pending` 覆盖会话态（乐观回显 / 批量执行中）。
  */
 export declare function buildToolRows(snapshot: CapabilitySnapshot, pending: Record<string, boolean>): ToolRow[];
-export declare function CapabilityCard({ row, busy, onToggle }: {
+export declare function CapabilityCard({ row, busy, onToggle, onRetry, }: {
     row: Row;
     busy: boolean;
     onToggle: () => void;
+    /** `pending` / `failed` 状态的手动复核入口（工具卡片状态标签点击）。 */
+    onRetry?: () => void;
 }): import("react").JSX.Element;
 /**
  * 会话能力弹层的四个域 Tab。
@@ -207,6 +220,8 @@ interface PanelProps {
     onRefresh: () => void;
     onCollapse: () => void;
     onRetry?: () => void;
+    /** 单个工具卡的生效状态重试（`pending` / `failed` 时点击状态标签）。 */
+    onRetryRow?: (row: Row) => void;
     /** 用户切 Tab 时通知外层（首屏入口用它记住上次的域，下次打开弹窗落点一致）。 */
     onTabChange?: (tab: TabId) => void;
 }

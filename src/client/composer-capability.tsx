@@ -246,6 +246,14 @@ export interface ToolRow {
   lockedReason?: string;
   /** true = 宿主注入单元：来源标签用；v29.2 起同样可按会话开关。 */
   hostInjected?: boolean;
+  /**
+   * 本会话 restrict 的生效状态（`tools.list` 的 additive 字段）。
+   *
+   * `pending` = 配置要求关闭但工具尚未注册（等注册后自动重试）；`failed` =
+   * 提交后被宿主拒绝 / 工具注册在本会话作用域（restrict 管不到）。卡片据此
+   * 显示「待生效 / 未生效」并可点击重试。
+   */
+  restriction?: { state: "applied" | "pending" | "skipped" | "failed"; error?: string };
 }
 
 export type Row = SkillRow | McpRow | ToolRow;
@@ -2118,6 +2126,7 @@ export function buildToolRows(snapshot: CapabilitySnapshot, pending: Record<stri
       defaultEnabled,
       ...(hostInjected ? { hostInjected: true } : {}),
       ...(locked ? { lockedReason: unit.lockedReason } : {}),
+      ...(unit.restriction !== undefined ? { restriction: unit.restriction } : {}),
     };
   });
   // 宿主单元恒排最前，其余已识别插件按展示名排序，来源未识别恒排最后（UX v1.8 §5.4）。
@@ -2168,7 +2177,18 @@ function Tag({ label, tone }: { label: string; tone: TagTone }) {
 // 卡片 / Tab / 面板
 // ---------------------------------------------------------------------------
 
-export function CapabilityCard({ row, busy, onToggle }: { row: Row; busy: boolean; onToggle: () => void }) {
+export function CapabilityCard({
+  row,
+  busy,
+  onToggle,
+  onRetry,
+}: {
+  row: Row;
+  busy: boolean;
+  onToggle: () => void;
+  /** `pending` / `failed` 状态的手动复核入口（工具卡片状态标签点击）。 */
+  onRetry?: () => void;
+}) {
   const desc = row.kind === "skill" ? row.description : row.kind === "tool" ? row.description : row.meta;
   const title =
     row.kind === "tool"
@@ -2217,6 +2237,19 @@ export function CapabilityCard({ row, busy, onToggle }: { row: Row; busy: boolea
       <p className="skp-dock-card-desc">{desc}</p>
       <div className="skp-dock-card-foot">
         <span className="skp-dock-card-state">{row.enabled ? "已启用" : "未启用"}</span>
+        {row.kind === "tool" && row.restriction !== undefined && row.restriction.state !== "applied" && (
+          <button
+            type="button"
+            className="skp-dock-link"
+            title={`${row.restriction.state === "pending" ? "等待工具注册后自动重试" : (row.restriction.error ?? "未生效")}${onRetry !== undefined ? "（点击重试）" : ""}`}
+            onClick={(event) => {
+              event.stopPropagation();
+              onRetry?.();
+            }}
+          >
+            {row.restriction.state === "pending" ? "待生效" : row.restriction.state === "skipped" ? "受限" : "未生效"}
+          </button>
+        )}
         <Tag label={row.tag} tone={row.tone} />
         {row.kind === "tool" && row.explicit && (
           <span
@@ -2323,6 +2356,8 @@ interface PanelProps {
   onRefresh: () => void;
   onCollapse: () => void;
   onRetry?: () => void;
+  /** 单个工具卡的生效状态重试（`pending` / `failed` 时点击状态标签）。 */
+  onRetryRow?: (row: Row) => void;
   /** 用户切 Tab 时通知外层（首屏入口用它记住上次的域，下次打开弹窗落点一致）。 */
   onTabChange?: (tab: TabId) => void;
 }
@@ -2342,6 +2377,7 @@ export function CapabilityPanel(props: PanelProps & { initialTab?: TabId }) {
     onRefresh,
     onCollapse,
     onRetry,
+    onRetryRow,
     initialTab,
     onTabChange,
   } = props;
@@ -2992,6 +3028,7 @@ export function CapabilityPanel(props: PanelProps & { initialTab?: TabId }) {
                 row={row}
                 busy={bulkRunning || busy[row.id] === true}
                 onToggle={() => onToggle(row)}
+                onRetry={onRetryRow !== undefined ? () => onRetryRow(row) : undefined}
               />
             ))
           )}
@@ -3152,6 +3189,31 @@ function useCapabilityController(api: CapabilityPanelApi, workspace: string, ena
     [api, refresh, setError],
   );
 
+  /**
+   * 手动复核单个工具单元：只对 Tools 行生效（`tools.retry` 幂等、只补差集）。
+   * 结果状态由随后的 `refresh()` 从 `tools.list` 重新投影。
+   */
+  const retryRestriction = useCallback(
+    async (row: Row) => {
+      if (row.kind !== "tool") return;
+      setBusy((prev) => ({ ...prev, [row.id]: true }));
+      setError(undefined);
+      try {
+        await api.tools.retry({});
+      } catch (err) {
+        setError(String(err instanceof Error ? err.message : err));
+      } finally {
+        setBusy((prev) => {
+          const copy = { ...prev };
+          delete copy[row.id];
+          return copy;
+        });
+        refresh();
+      }
+    },
+    [api, refresh, setError],
+  );
+
   return {
     snapshot,
     loading,
@@ -3163,6 +3225,7 @@ function useCapabilityController(api: CapabilityPanelApi, workspace: string, ena
     pending,
     busy,
     toggle,
+    retryRestriction,
     applyOptimistic,
   };
 }
@@ -3557,6 +3620,7 @@ function EntryBody({
               onRefresh={controller.refresh}
               onCollapse={closeModal}
               onRetry={controller.refresh}
+              onRetryRow={(row) => void controller.retryRestriction(row)}
             />
           </div>
         </div>
@@ -3629,6 +3693,7 @@ export function SessionCapabilityView({
           onRefresh={controller.refresh}
           onCollapse={() => undefined}
           onRetry={controller.refresh}
+          onRetryRow={(row) => void controller.retryRestriction(row)}
         />
       </div>
     </div>

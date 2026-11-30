@@ -48,6 +48,8 @@ import {
   sameDenyNames,
   TOOLS_RESTRICT_UNAVAILABLE,
   TOOLS_RESTRICT_NO_TOOLS,
+  TOOLS_RESTRICT_SCOPED_VISIBLE,
+  TOOLS_RESTRICT_PENDING,
   TOOLS_GUARD_UNAVAILABLE,
   type RestrictOutcome,
   type ToolsRestrictionState,
@@ -170,6 +172,29 @@ interface ToolsSessionRecord {
   /** v29：枚举源抖动（deny 二周期振荡）已告警过。 */
   oscillationWarned?: boolean;
   restrictions: Array<{ unit: string; state: ToolsRestrictionState; error?: string }>;
+  /**
+   * 已确认「提交了 deny、复核时仍可见」的工具名（own-layer scoped 注册）。
+   *
+   * 宿主契约规定 restrict 只过滤继承层，scoped 注册保持可见；这类残留无法从
+   * 工具表移除。记录一次后不再每轮重复提交同一批名字（避免 pre-step 抖动），
+   * 面板通过 `restriction.error` 如实解释。
+   */
+  unremovable: Set<string>;
+  /**
+   * pre-step 复核缓存：上次复核时的可见工具表指纹 + 是否已确认无残留。
+   *
+   * 工具表稳定时不重复做归属计算；工具表变化（指纹不同）才重新求差集。
+   */
+  verifySignature?: string;
+  verifyClean?: boolean;
+  /**
+   * 冻结 defaults 时使用的 cwd。
+   *
+   * 会话创建早期 `agent.session.header.cwd` 可能尚未就绪；用空 cwd 冻结会把
+   * 项目级默认（`projects.<工作区>.tools`）算成「开启」并永久缓存。cwd 一旦
+   * 就绪（同一会话）必须按新 cwd 重算一次，否则恢复会话会一直漏关。
+   */
+  defaultsFrozenCwd?: string;
   /** 串行化本 session 的重算（与 mcp loader 同款）。 */
   queue: Promise<void>;
   /** 降级 warning 只打一次，避免 `tools/change` 刷新刷屏。 */
@@ -260,6 +285,14 @@ export interface ToolsManager {
    * 会话首屏的开关仍走 {@link setSessionEnabled}（只写本会话覆盖，即时生效）。
    */
   setGlobalEnabled(input: unknown): Promise<ToolsSetGlobalResult>;
+  /**
+   * 手动重试：按「配置投影 + 当前工具表」复核一次该会话的生效状态。
+   *
+   * 正常路径由 `tools/change` 与 `agent/pre-step` 自动收敛；本方法是面板上
+   * `pending` / `failed` 的可触发入口（幂等，无残留时不重复提交）。
+   * 返回 `applied` = 复核后仍在生效的 deny 工具数（0 = 没有需要关闭的工具）。
+   */
+  retry(input: unknown): Promise<{ ok: boolean; applied?: number; errors?: string[] }>;
   /** 本会话的显式开关快照（诊断；键带 `plugin:` 前缀）。 */
   sessionToggleState(sessionId?: string): Record<string, boolean>;
   /**
@@ -573,6 +606,31 @@ export interface ApplyForAgentResult {
   outcome: RestrictOutcome;
 }
 
+/**
+ * 读取某 agent 当前**可见**的工具名（restrict 之后），即 dsh-context /
+ * request-header 真正看到的那张表。
+ *
+ * 这是 pre-step 复核的判据来源：枚举（`enumerate`）只负责配置投影与首次
+ * deny 计算；「配置要求关闭的工具是否真的不在工具表里」必须读宿主当前视图，
+ * 不能再用枚举结果自证（否则枚举漏项时永远发现不了残留）。
+ */
+function visibleToolNames(agentTools: any, agent: any): string[] | undefined {
+  if (typeof agentTools?.schemas !== "function") return undefined;
+  let schemas: unknown;
+  try {
+    schemas = agentTools.schemas(agent);
+  } catch {
+    return undefined;
+  }
+  if (!Array.isArray(schemas)) return undefined;
+  const names: string[] = [];
+  for (const schema of schemas) {
+    const name = (schema as { name?: unknown } | undefined)?.name;
+    if (typeof name === "string" && name.length > 0) names.push(name);
+  }
+  return names;
+}
+
 /** 默认的全局 tools 访问器：从 agent 的 scoped ctx 反查 root 视图。 */
 function rootToolsOf(agent: any): any {
   try {
@@ -660,63 +718,66 @@ function agentToolSchemasFromView(
   const canWalkLayers = layers !== null && typeof layers === "object" && typeof layers.chainLayers === "function";
   const out = new Map<string, { name: string; description?: unknown; parameters?: unknown }>();
 
+  // 1) 注册表直读（pre-restriction）：宿主 `layers` 存在时优先。注意真实宿主的
+  //    scope key 是 AgentLoop 实例（`createScope(…, this)`），不是 agent 对象；
+  //    `chainLayers(agent)` 在部分版本上解析不到链，只能拿到 global 层。因此这里
+  //    **不提前 return**，继续用 `view(agent).knownNames` 补名字（见 2）。
   if (canWalkLayers) {
-    let registrations: Map<string, any>;
     try {
-      registrations = new Map(layers.global?.tools?.entries?.() ?? []);
+      const registrations = new Map(layers.global?.tools?.entries?.() ?? []);
       for (const layer of layers.chainLayers(agent)) {
         const entries = layer?.tools?.entries?.();
         if (entries === undefined) continue;
         for (const [name, registration] of entries) registrations.set(name, registration);
       }
+      for (const [name, registration] of registrations as Map<string, any>) {
+        if (typeof name !== "string" || name.length === 0) continue;
+        const definition = registration?.definition;
+        if (definition === null || typeof definition !== "object") continue;
+        out.set(name, {
+          name,
+          ...(definition.description !== undefined ? { description: definition.description } : {}),
+          ...(definition.parameters !== undefined ? { parameters: definition.parameters } : {}),
+        });
+      }
     } catch {
-      return undefined;
+      /* 链解析失败：交给 knownNames 兜底 */
     }
-    for (const [name, registration] of registrations) {
-      if (typeof name !== "string" || name.length === 0) continue;
-      const definition = registration?.definition;
-      if (definition === null || typeof definition !== "object") continue;
-      out.set(name, {
-        name,
-        ...(definition.description !== undefined ? { description: definition.description } : {}),
-        ...(definition.parameters !== undefined ? { parameters: definition.parameters } : {}),
-      });
-    }
-    return out;
   }
 
-  // 兜底（宿主无 layers）：`view(agent).knownNames` 是 **restrict 之前**的全量名字集
-  // （实测恒定，不随 deny 变化），逐名用 `get(name, agent)` 取定义。
-  // 取舍：`get()` 读的是 restrict 之后可见集，被 deny 的工具取不到定义——但**名字
-  // 仍留在 out 里**（parameters 缺省）。对 deny **计算**来说名字才是关键（candidateNames
-  // 由名字构成），这样枚举源就不再随 restrict 收缩，振荡从源头消失。
-  if (typeof service?.view !== "function") return undefined;
-  let view: any;
-  try {
-    view = service.view(agent);
-  } catch {
-    return undefined;
-  }
-  const known: unknown = view?.knownNames;
-  if (!(known instanceof Set)) return undefined;
-  for (const name of known) {
-    if (typeof name !== "string" || name.length === 0) continue;
-    let definition: any;
+  // 2) `view(agent).knownNames` 是 **restrict 之前**的全量名字集（实测恒定，不随
+  //    deny 变化），且不依赖 scope key——这是预设层工具的主通道。定义用
+  //    `get(name, agent)` / `registrations` 补；被 deny 的工具取不到定义时只保留
+  //    名字（deny 计算只需要名字，`computeDenyNames` 以 candidateNames 为准）。
+  if (typeof service?.view === "function") {
     try {
-      definition = typeof service.get === "function" ? service.get(name, agent) : undefined;
+      const view = service.view(agent);
+      const known: unknown = view?.knownNames;
+      if (known instanceof Set) {
+        for (const name of known) {
+          if (typeof name !== "string" || name.length === 0 || out.has(name)) continue;
+          let definition: any;
+          try {
+            definition = typeof service.get === "function" ? service.get(name, agent) : undefined;
+          } catch {
+            definition = undefined;
+          }
+          const registration: any =
+            view?.registrations instanceof Map ? (view.registrations as Map<string, any>).get(name) : undefined;
+          const resolved = definition ?? registration?.definition;
+          out.set(name, {
+            name,
+            ...(resolved?.description !== undefined ? { description: resolved.description } : {}),
+            ...(resolved?.parameters !== undefined ? { parameters: resolved.parameters } : {}),
+          });
+        }
+        return out;
+      }
     } catch {
-      definition = undefined;
+      /* view 不可用：保留 layers 结果 */
     }
-    // registrations 里存着 even-if-restricted 的定义（若宿主暴露）；优先用它补 parameters。
-    const registration = view?.registrations instanceof Map ? view.registrations.get(name) : undefined;
-    const resolved = definition ?? registration?.definition;
-    out.set(name, {
-      name,
-      ...(resolved?.description !== undefined ? { description: resolved.description } : {}),
-      ...(resolved?.parameters !== undefined ? { parameters: resolved.parameters } : {}),
-    });
   }
-  return out;
+  return canWalkLayers ? out : undefined;
 }
 
 /**
@@ -798,6 +859,24 @@ export function createToolsManager(ctx: any, deps: ToolsManagerDeps = {}): Tools
   };
   /** 本管理器统一枚举入口（全局 + agent 预设 + 宿主目录归属）。 */
   const enumerate = (): ToolsEnumeration => enumerateGlobalTools(globalTools, resolveTool, hostUnitOf, agentToolSchemas);
+
+  /**
+   * 运行时单个工具名 → 归属单元（与 `enumerate` 的 unit 口径一致）。
+   *
+   * pre-step 复核用：可见工具表里的名字可能不在枚举结果里（注册时机、视图
+   * 差异），归属只能按名字现算，才能把「配置要求关闭」投影到真实工具表上。
+   */
+  function runtimeUnitOfTool(name: string): string | undefined {
+    try {
+      const catalogUnit = hostUnitOf(name);
+      if (catalogUnit !== undefined) return catalogUnit;
+      if (isHostBuiltinTool(name)) return hostBuiltinUnitOf(name);
+      const attribution = resolveTool(name);
+      return attribution.packageId ?? UNATTRIBUTED_UNIT;
+    } catch {
+      return undefined;
+    }
+  }
 
   const sessions = new Map<string, ToolsSessionRecord>();
   /** sessionId → 显式开关（`plugin:<unit>` → boolean）。 */
@@ -954,6 +1033,123 @@ export function createToolsManager(ctx: any, deps: ToolsManagerDeps = {}): Tools
   }
 
   /**
+   * 会话重建（resume / 宿主重启 / agent 替换）后把记录绑到新的 agent ctx。
+   *
+   * 旧 agent 的 restrict / guard 已随其 ctx 释放，这里只清簿记、不操作旧作用域；
+   * 随后由 {@link scheduleRefresh} 在新作用域重新求差集。没有这一步时
+   * `agent/created` 会因 `sessions.has(id)` 直接返回，restrict 一直挂在旧 ctx
+   * 上——面板显示已关、新工具表却仍是全量。
+   */
+  function rebindRecord(record: ToolsSessionRecord, agent: any): void {
+    if (record.agent === agent) return;
+    record.agent = agent;
+    if (typeof agent?.session?.header?.cwd === "string") record.cwd = agent.session.header.cwd;
+    record.defaultsFrozenCwd = undefined;
+    record.restrictDisposers = [];
+    record.guardDisposers = [];
+    record.guardedNames = [];
+    record.appliedDeny = [];
+    record.unremovable.clear();
+    record.restrictions = [];
+    record.verifySignature = undefined;
+    record.verifyClean = undefined;
+  }
+
+  /**
+   * **pre-step 复核**：以「配置投影 + 当前工具表」重新求差集。
+   *
+   * 为什么需要它：`agent/created` 时工具注册表可能还没稳定（桌面实测首轮仅
+   * 29–33 个工具，插件/MCP 随后注册），而 `appliedDeny` 短路会让「名单没变」
+   * 的错误结论一直复用到后续请求。`tools/change` 是主刷新通道，但它可能
+   * 因为注册时机 / 视图差异漏掉名字；这里每步在宿主组装 request-header 之前
+   * 读**真实可见工具表**，发现「配置要求关闭却仍可见」就补提交。
+   *
+   * 幂等：没有残留时只做一次只读扫描（不写 restrict）；提交后仍可见的名字
+   * 记入 `unremovable`（own-layer scoped 注册，宿主契约决定 restrict 管不到），
+   * 不再每步重试。
+   */
+  async function verifyRecord(record: ToolsSessionRecord, agent: any): Promise<void> {
+    if (disposed) return;
+    if (record.agent !== agent) rebindRecord(record, agent);
+    // 恢复会话时 header.cwd 可能晚于 agent/created 就绪：同步后再求差集，
+    // 让 frozenDefaultsOf 按真实工作区重算项目级默认。
+    const headerCwd = typeof agent?.session?.header?.cwd === "string" ? agent.session.header.cwd : undefined;
+    if (headerCwd !== undefined && headerCwd !== record.cwd) {
+      record.cwd = headerCwd;
+      // cwd 变化会让冻结默认失效：清掉后由 frozenDefaultsOf 按新 cwd 重算，
+      // 否则 `missing` 为空会直接复用旧 cwd 算出的「开启」结论。
+      record.defaults.clear();
+      record.defaultsFrozenCwd = undefined;
+      record.verifySignature = undefined;
+      record.verifyClean = undefined;
+    }
+    const agentTools = record.agent?.ctx?.get?.("tools");
+    const visible = visibleToolNames(agentTools, record.agent);
+    if (visible === undefined) return;
+    const signature = visible.join("\u0000");
+    if (record.verifySignature === signature && record.verifyClean === true) return;
+    const unitOf = new Map<string, string>();
+    const missing: string[] = [];
+    for (const name of visible) {
+      // MCP 工具归 MCP 域（mcp loader 自己复核 mcp__<server>__*）。
+      if (parseMcpToolName(name) !== undefined) continue;
+      const unit = runtimeUnitOfTool(name);
+      if (unit === undefined) continue;
+      unitOf.set(name, unit);
+      if (!record.defaults.has(unit) && !missing.includes(unit)) missing.push(unit);
+    }
+    // 新注册单元首次进入本会话：按它“加入会话时”的默认补进冻结快照。
+    if (missing.length > 0) await frozenDefaultsOf(record, missing);
+    const toggles = typeof record.agent?.id === "string" ? sessionToggles.get(record.agent.id) : undefined;
+    const leaking = [...unitOf].filter(
+      ([name, unit]) => !record.unremovable.has(name) && !effectiveEnabledFor(unit, toggles, record.defaults, record.globals),
+    );
+    if (leaking.length === 0) {
+      record.verifySignature = signature;
+      record.verifyClean = true;
+      return;
+    }
+    // 上一代已生效的 deny 与当前残留取并集：配置投影算出的名字 + 真实表里
+    // 的漏项，一次性提交（applyRestrictWithRetry 会剔除宿主拒绝的名字）。
+    const deny = [...new Set([...record.appliedDeny, ...leaking.map(([name]) => name)])].sort((a, b) =>
+      a.localeCompare(b),
+    );
+    releaseRestrict(record);
+    const outcome = applyRestrictWithRetry(agentTools, deny);
+    if (outcome.state === "applied") {
+      if (typeof outcome.dispose === "function") record.restrictDisposers.push(outcome.dispose);
+      record.appliedDeny = outcome.deny;
+    }
+    // 提交后仍在可见表里：宿主 restrict 只过滤继承层，scoped 注册保持可见。
+    const after = new Set(visibleToolNames(agentTools, record.agent) ?? []);
+    const still = leaking.filter(([name]) => after.has(name));
+    if (still.length === 0) {
+      record.verifySignature = signature;
+      record.verifyClean = true;
+      return;
+    }
+    const failedUnits = new Set<string>();
+    for (const [name] of still) {
+      record.unremovable.add(name);
+      const unit = unitOf.get(name);
+      if (unit !== undefined) failedUnits.add(unit);
+    }
+    const state: ToolsRestrictionState = outcome.state === "applied" ? "failed" : outcome.state;
+    for (const unit of failedUnits) {
+      const entry = record.restrictions.find((item) => item.unit === unit);
+      if (entry !== undefined) {
+        entry.state = state;
+        entry.error = TOOLS_RESTRICT_SCOPED_VISIBLE;
+      } else {
+        record.restrictions.push({ unit, state, error: TOOLS_RESTRICT_SCOPED_VISIBLE });
+      }
+    }
+    // 不可移除项已记入 unremovable；同一工具表后续复核会直接判为干净。
+    record.verifySignature = signature;
+    record.verifyClean = true;
+  }
+
+  /**
    * v28：给「按工作区默认关闭」的预设单元注册执行层 guard。
    *
    * 预设工具通常注册在预设祖先作用域（restrict 已能移除）；但如果单元里混入
@@ -1041,6 +1237,20 @@ export function createToolsManager(ctx: any, deps: ToolsManagerDeps = {}): Tools
    * 自身也会触发 `tools/change`，这条短路是刷新路径不形成循环的关键）。
    */
   function applyRecord(record: ToolsSessionRecord, enumeration: ToolsEnumeration): void {
+    // 注册表尚未就绪（空表 / tools 服务不可用）：此刻算出的 targets 为空**不能**
+    // 证明「没有要关的东西」。保留上一代 restrict 并等待重试——否则
+    // tools/change 微任务会把刚补交的 deny 释放掉，退回「面板已关、工具仍在」。
+    if (enumeration.units.length === 0 && enumeration.errors.length > 0) {
+      const pendingTargets = record.targets;
+      if (pendingTargets.length > 0) {
+        record.restrictions = pendingTargets.map((target) => ({
+          unit: target.unit,
+          state: "pending" as const,
+          error: TOOLS_RESTRICT_PENDING,
+        }));
+      }
+      return;
+    }
     const sessionId = typeof record.agent?.id === "string" ? record.agent.id : undefined;
     const toggles = sessionId !== undefined ? sessionToggles.get(sessionId) : undefined;
     // v21.2：用**本会话创建时冻结的**默认快照，而非当前配置文件（默认 / 可见性
@@ -1145,6 +1355,12 @@ export function createToolsManager(ctx: any, deps: ToolsManagerDeps = {}): Tools
    * 已存在会话。旧装配没有 `capabilityDefaults` 时，额外冻结当时的全局兜底镜像。
    */
   async function frozenDefaultsOf(record: ToolsSessionRecord, units: readonly string[]): Promise<void> {
+    // cwd 由空 → 有值（agent 创建早期 header 尚未就绪，或会话切换工作区）：
+    // 之前用空 cwd 冻结的项目级默认全部作废，按新 cwd 重算。只重算一次/次变化。
+    if (record.defaultsFrozenCwd !== record.cwd) {
+      record.defaults.clear();
+      record.defaultsFrozenCwd = record.cwd;
+    }
     const missing = units.filter((unit) => !record.defaults.has(unit));
     if (missing.length > 0) {
       const fetched = await capabilityDefaultsFor(record.cwd, missing);
@@ -1210,7 +1426,16 @@ export function createToolsManager(ctx: any, deps: ToolsManagerDeps = {}): Tools
    */
   function mountAgent(agent: any): Promise<void> | void {
     if (agent?.ctx === undefined || agent?.id === undefined) return;
-    if (sessions.has(agent.id)) return;
+    const existing = sessions.get(agent.id);
+    if (existing !== undefined) {
+      // resume / 重启后宿主会为同一 sessionId 重建 agent：旧记录指向已释放的
+      // ctx，必须重绑并把 restrict 应用到新作用域，不能因「已有记录」直接返回。
+      if (existing.agent === agent) return;
+      rebindRecord(existing, agent);
+      return scheduleRefresh(existing).catch((error) => {
+        logger?.warn?.(`capability-panel: Tools restrict sweep failed for session ${agent.id}: ${String(error)}`);
+      });
+    }
     const cwd = typeof agent.session?.header?.cwd === "string" ? agent.session.header.cwd : undefined;
     const record: ToolsSessionRecord = {
       agent,
@@ -1222,6 +1447,7 @@ export function createToolsManager(ctx: any, deps: ToolsManagerDeps = {}): Tools
       appliedDeny: [],
       recentDenyKeys: [],
       restrictions: [],
+      unremovable: new Set<string>(),
       queue: Promise.resolve(),
       defaults: new Map(),
     };
@@ -1249,6 +1475,24 @@ export function createToolsManager(ctx: any, deps: ToolsManagerDeps = {}): Tools
     if (typeof offDisposed === "function") listeners.push(offDisposed as () => void);
     const offToolsChange = ctx.on("tools/change", () => scheduleRefreshAll());
     if (typeof offToolsChange === "function") listeners.push(offToolsChange as () => void);
+    // 请求组装前的最终复核：工具注册表在 agent/created 之后仍可能变化
+    // （首轮 29–33 个工具 → 插件/MCP 陆续注册）。以真实可见工具表求差集，
+    // 发现配置要求关闭却仍可见就补提交；宿主按工具表组装 request-header，
+    // 因此必须在这一步之前收敛。fail-open：复核异常只 warn，不影响对话。
+    const offPreStep = ctx.on("agent/pre-step", async (payload: any, next: any) => {
+      try {
+        const agent = payload?.agent;
+        const sessionId = typeof agent?.id === "string" ? agent.id : undefined;
+        if (!disposed && sessionId !== undefined) {
+          const record = sessions.get(sessionId);
+          if (record !== undefined) await verifyRecord(record, agent);
+        }
+      } catch (error) {
+        logger?.warn?.(`capability-panel: Tools 请求前复核失败：${errMessage(error)}`);
+      }
+      return typeof next === "function" ? next() : undefined;
+    });
+    if (typeof offPreStep === "function") listeners.push(offPreStep as () => void);
   }
   // 插件加载时已经存活的 agent（resume / 历史 session）补应用。
   try {
@@ -1580,6 +1824,27 @@ export function createToolsManager(ctx: any, deps: ToolsManagerDeps = {}): Tools
     }
   }
 
+  /**
+   * 手动重试入口（面板 `pending` / `failed` 状态）。
+   *
+   * 先走一次常规重算（枚举 + 配置投影），再做 pre-step 同款复核（真实工具表
+   * 差集）。两步都幂等：工具表稳定时只会产生一次只读扫描，不重复提交 restrict。
+   */
+  async function retry(input: unknown): Promise<{ ok: boolean; applied?: number; errors?: string[] }> {
+    if (disposed) return { ok: false, errors: ["tools manager disposed"] };
+    const payload =
+      input !== null && typeof input === "object" && !Array.isArray(input) ? (input as Record<string, unknown>) : {};
+    const sessionId = typeof payload.sessionId === "string" ? payload.sessionId.trim() : "";
+    if (sessionId.length === 0) return { ok: false, errors: ["sessionId is required"] };
+    const record = findRecord(sessionId);
+    if (record === undefined) return { ok: false, errors: ["session is not live（没有可复核的 agent）"] };
+    await hydrateGlobal();
+    await hydrateToggles(sessionId, metaOf(record));
+    await scheduleRefresh(record);
+    await verifyRecord(record, record.agent);
+    return { ok: true, applied: record.appliedDeny.length };
+  }
+
   /** 本会话的显式开关快照（诊断；键带 `plugin:` 前缀）。 */
   function sessionToggleState(sessionId?: string): Record<string, boolean> {
     if (sessionId === undefined) return {};
@@ -1612,6 +1877,7 @@ export function createToolsManager(ctx: any, deps: ToolsManagerDeps = {}): Tools
     inspect,
     setSessionEnabled,
     setGlobalEnabled,
+    retry,
     sessionToggleState,
     refreshFromVisibility,
     dispose,

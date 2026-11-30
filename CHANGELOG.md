@@ -21,6 +21,33 @@
 - **Prompt 首屏批量**：Prompt Tab 的「全部开启 / 全部关闭」走
   `prompt.setSessionSelection` 一次写整份会话选择；会话内冻结时按钮置灰、卡片只读。
 
+### 修复
+
+- **默认 restrict 不收敛：首轮之后被关闭的工具又回到 request-header**（看板
+  `task_mx2o3tq476ba06`）。现场：新会话首轮 `request/header` 只有 29–33 个工具
+  （agent 创建时插件 / MCP 尚未注册），后续注册完成后，项目「默认关闭」的
+  工具（如 `figma_*` / `univer_*`）仍留在工具表里；面板读配置投影显示已禁用，
+  dsh-context 读真实工具表却仍是全量。
+  - **空注册表不再当成「已收敛」**：Tools 域在枚举为空（`errors` 非空）时保留
+    上一代 restrict，只把状态记为 `pending`；MCP 域空 deny 同理（不再先
+    `disposeRestrictions`）。`tools/change` 微任务不会再释放刚补上的屏蔽。
+  - **请求前复核（pre-step）**：Tools / MCP 两域在 `agent/pre-step` 读**当前
+    真实可见工具表**（`tools.schemas(agent)`），按配置投影 + 按名字归属求差集；
+    发现「配置要求关闭却仍可见」即补提交 deny。幂等：无残留时只做一次只读
+    扫描，工具表稳定时按可见表指纹缓存，不重复提交。
+  - **会话重建重绑**：resume / 重启后同一 sessionId 会拿到新的 agent ctx；
+    `agent/created` 不再因「已有记录」直接返回，而是重绑记录并在新 ctx 上重新
+    prime / remount / 复核。
+  - **skipped 语义化**：新增 `pending`（注册表未稳定，等待自动重试），与
+    `skipped`（宿主管不了）、`failed`（提交失败 / 工具注册在会话作用域，
+    restrict 按契约管不到）区分；面板会话卡片显示「待生效 / 受限 / 未生效」，
+    可点击触发 `tools.retry`（新增 RPC，幂等）。
+  - **手动重试**：`tools.retry` / 客户端 `api.tools.retry()`，复核配置投影与
+    当前工具表；正常路径仍由 `tools/change` + pre-step 自动收敛。
+  - 验证：`node notes/verify/default-restrict-converge.test.mjs` 7/7
+    （空表先到、迟到注册且无 `tools/change`、显式开关并存、agent 重建、
+    MCP pending / 迟到注册 / 重建）。
+
 ### 变更
 
 - **移除「管理全部 ↗」**：入口不再出现在会话能力弹窗；批量语义从「三域整体」
@@ -39,6 +66,14 @@
 - 验证：`node notes/verify/v30-filter-tags-ui.mjs` 13/13；真实组件 SSR 视觉稿
   `node notes/verify/v30-filter-tags-visual.mjs`；`v13-session-bulk` 新增
   targets 子集用例（本地 16/17，B-07 冷会话断言为既有失败）。
+- restrict 收敛：`src/tools/restrict.ts` 新增 `pending` 状态与
+  `TOOLS_RESTRICT_PENDING` / `TOOLS_RESTRICT_SCOPED_VISIBLE`；`src/tools/manager.ts`
+  新增 `verifyRecord`（pre-step 真实表求差集）、`rebindRecord`、
+  `runtimeUnitOfTool`、`retry` 与 `unremovable` / `verifySignature` 簿记；
+  `src/mcp/loader.ts` 新增 `verifyRestrictions`、`mcpServerOfTool`、
+  `rebindRecord` 与 `agent/pre-step` 监听；`src/remote.ts` 新增 `tools.retry`
+  路由；客户端 `api.ts` / `api-adapter.ts` / `composer-capability.tsx` 透传
+  `pending` 状态并支持卡片点击重试。
 
 ## [1.19.6] - 2026-11-25
 

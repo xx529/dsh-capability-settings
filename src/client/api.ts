@@ -786,7 +786,7 @@ export interface ClientToolsUnit extends ClientVisibilityFields {
    */
   lockedReason?: string;
   /** 上一次 restrict / 预设 guard 的降级状态（仅传了 sessionId 时）。 */
-  restriction?: { state: "applied" | "skipped" | "failed"; error?: string };
+  restriction?: { state: "applied" | "pending" | "skipped" | "failed"; error?: string };
 }
 
 /** `tools.list` 的返回。 */
@@ -856,6 +856,13 @@ export interface ToolsApi {
    * 适配器抛错，UI 降级为「仅名称 + 说明」并提示参数不可用。
    */
   inspect(input: { unit: string; sessionId?: string }): Promise<ClientToolsInspect>;
+  /**
+   * 手动复核当前会话的 restrict 生效状态（面板 `pending` / `failed` 的入口）。
+   *
+   * 正常由 `tools/change` 与请求前复核自动收敛；本方法幂等，只补交「配置要求
+   * 关闭但工具仍可见」的差集。`applied` = 复核后生效的 deny 工具数。
+   */
+  retry(input?: { sessionId?: string }): Promise<{ ok: true; applied: number }>;
 }
 
 // ---------------------------------------------------------------------------

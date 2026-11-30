@@ -70,6 +70,7 @@ import type { CapabilityDefaults } from "../overrides/types.js";
 import type { ImportsManager } from "../imports/manager.js";
 import type { SessionStateStore } from "../session-state.js";
 import type { McpRestrictionView, McpServerEntry, McpStatusView } from "./types.js";
+import { applyRestrictWithRetry, TOOLS_RESTRICT_SCOPED_VISIBLE } from "../tools/restrict.js";
 
 /**
  * 全局层在状态视图里的哨兵 sessionId（不是真实 session）。`*` 不在任何
@@ -137,6 +138,23 @@ interface SessionRecord {
   restrictions: McpRestrictionView[];
   /** 本代实际提交给 restrict 的工具名（用于幂等判断，名单没变就不重复调用）。 */
   appliedDeny: string[];
+  /**
+   * 已确认「提交 deny 后仍可见」的工具名（own-layer scoped 注册）。
+   *
+   * `tools.restrict` 的契约是只过滤继承层、scoped 注册保持可见；这类残留无法
+   * 从工具表移除，记录一次后不再每轮重复提交，面板按 `failed` + 文案解释。
+   */
+  unremovable: Set<string>;
+  /** pre-step 复核缓存（可见 MCP 工具表指纹 + 是否干净）。 */
+  verifySignature?: string;
+  verifyClean?: boolean;
+  /**
+   * 上一次 `resolveSessionPlan` 使用的 cwd。
+   *
+   * cwd 晚于 `agent/created` 就绪时（恢复会话）用它识别「还没按真实工作区
+   * 解析过」，pre-step 才会重算 targets，而不是每步都读一遍配置文件。
+   */
+  planCwd?: string;
   /** 本代需要屏蔽的全局 server（由配置解析得出，换代时重算）。 */
   restrictTargets: RestrictTarget[];
   /**
@@ -275,9 +293,18 @@ const SESSION_CONFLICT_NOTE =
 const RESTRICT_UNAVAILABLE =
   "宿主 tools 服务未提供 restrict()，无法在本会话屏蔽全局 server（全局工具对本会话可见）";
 
-/** 全局层尚无该 server 的已注册工具时的降级说明。 */
-const RESTRICT_NO_GLOBAL_TOOLS =
-  "该 server 当前没有已注册的全局工具（可能尚未连接），本次未调用 restrict";
+/**
+ * 全局层尚无该 server 的已注册工具：注册表未稳定（MCP 进程启动数秒 / 插件懒加载）。
+ *
+ * 这是 `pending`（等工具注册后自动重试），不是能力不可用。首轮 29–33 个工具
+ * 的会话就属于这个状态：`agent/created` 时 server 还没连上，绝不能把这个结论
+ * 当成「已应用」复用（否则后续 request-header 会一直带着已关闭 server 的工具）。
+ */
+const RESTRICT_PENDING =
+  "该 server 当前还没有已注册的全局工具（可能尚未连接），已排队等待工具注册后自动重试";
+
+/** 提交 deny 后仍可见：注册在本会话作用域，restrict 只过滤继承层。 */
+const RESTRICT_SCOPED_VISIBLE = TOOLS_RESTRICT_SCOPED_VISIBLE;
 
 /**
  * MCP 桥接层注册「服务器指令」系统提示词段的段名前缀。
@@ -861,9 +888,10 @@ export function createMcpLoader(ctx: any, deps: McpLoaderDeps = {}): McpLoader {
     }
     const deny = globalToolNames(targets.map((target) => target.serverName));
     if (deny.length === 0) {
-      // 契约规定空 filters 会 fail，且没有工具可屏蔽时 restrict 也无意义。
-      if (record.restrictDisposers.length > 0) disposeRestrictions(record);
-      record.restrictions = targets.map((target) => ({ key: target.key, state: "skipped" as const, error: RESTRICT_NO_GLOBAL_TOOLS }));
+      // 契约规定空 filters 会 fail；但「现在没有名字」不等于「以后也不会有」
+      // （MCP 进程还在启动）。保留上一代 restrict，等工具注册后重试——释放
+      // 会让首轮之后刚补上的屏蔽退回「面板已关、工具仍在」。
+      record.restrictions = targets.map((target) => ({ key: target.key, state: "pending" as const, error: RESTRICT_PENDING }));
       return;
     }
     if (record.restrictDisposers.length > 0 && sameNames(deny, record.appliedDeny)) return;
@@ -878,6 +906,170 @@ export function createMcpLoader(ctx: any, deps: McpLoaderDeps = {}): McpLoader {
       record.restrictions = targets.map((target) => ({ key: target.key, state: "failed" as const, error: errMessage(error) }));
       logger.warn?.(`capability-panel: 屏蔽全局 MCP server 失败（session ${record.agent?.id}）：${errMessage(error)}`);
     }
+  }
+
+  /** 工具名里的 serverName（`mcp__<serverName>__<tool>`），非 MCP 名字返回 undefined。 */
+  function mcpServerOfTool(name: string): string | undefined {
+    if (!name.startsWith("mcp__")) return undefined;
+    const rest = name.slice("mcp__".length);
+    const cut = rest.indexOf("__");
+    return cut > 0 ? rest.slice(0, cut) : undefined;
+  }
+
+  /** 读取某 agent 当前**可见**的工具名（restrict 之后；pre-step 复核用）。 */
+  function visibleToolNames(agentTools: any, agent: any): string[] | undefined {
+    if (typeof agentTools?.schemas !== "function") return undefined;
+    let schemas: unknown;
+    try {
+      schemas = agentTools.schemas(agent);
+    } catch {
+      return undefined;
+    }
+    if (!Array.isArray(schemas)) return undefined;
+    const names: string[] = [];
+    for (const schema of schemas) {
+      const name = (schema as { name?: unknown } | undefined)?.name;
+      if (typeof name === "string" && name.length > 0) names.push(name);
+    }
+    return names;
+  }
+
+  /**
+   * 会话重建（resume / 宿主重启）后把记录绑到新的 agent ctx。
+   *
+   * 旧 agent 的 fiber / restrict / 影子段已随 ctx 释放，这里只清簿记；随后
+   * `mountAgent` 会重新 prime + remount。没有这一步时 `agent/created` 因
+   * 「已有记录」直接返回，限制仍挂在旧 ctx 上——工具表恢复全量。
+   */
+  function rebindRecord(record: SessionRecord, agent: any): void {
+    if (record.agent === agent) return;
+    record.agent = agent;
+    record.fibers = [];
+    record.restrictDisposers = [];
+    record.promptShadows = new Map();
+    record.promptShadowFailures.clear();
+    record.mounts = [];
+    record.restrictions = [];
+    record.appliedDeny = [];
+    record.unremovable.clear();
+    record.restrictTargets = [];
+    record.primeHandoff = false;
+    record.verifySignature = undefined;
+    record.verifyClean = undefined;
+    record.planCwd = undefined;
+  }
+
+  /**
+   * 把记录的工作区同步到 agent header 的最新值。
+   *
+   * 恢复会话时 `agent.session.header.cwd` 可能晚于 `agent/created` 就绪；用空
+   * cwd 冻结的默认 / 可见性快照会把项目级屏蔽算成「开启」并永久缓存。cwd 变化
+   * 时作废快照，让后续 `resolveSessionPlan` 按真实工作区重算。
+   */
+  function syncCwd(record: SessionRecord): boolean {
+    const cwd = typeof record.agent?.session?.header?.cwd === "string" ? record.agent.session.header.cwd : undefined;
+    if (cwd === undefined || cwd === record.cwd) return false;
+    record.cwd = cwd;
+    record.projectRoot = findProjectRoot(cwd);
+    record.defaultsSnapshot = undefined;
+    return true;
+  }
+
+  /**
+   * **pre-step 复核**：确认「配置要求关闭的全局 server」的工具真的不在当前
+   * 工具表里。
+   *
+   * 为什么不能只靠 `tools/change`：`agent/created` 时 MCP 进程往往还没连上
+   * （桌面实测首轮 29–33 个工具），空 deny 会记为 pending；如果注册事件迟到、
+   * 或首次枚举没覆盖到某些作用域，`appliedDeny` 短路就会把「没算出来」误当
+   * 「已收敛」。这里在每步请求组装前读真实可见表，有残留就补提交。
+   *
+   * 幂等：没有残留时只做一次只读扫描；提交后仍可见的名字记入 `unremovable`
+   * （scoped 注册，restrict 按契约管不到），不再每步重试。
+   */
+  async function verifyRestrictions(record: SessionRecord, agent: any): Promise<void> {
+    if (!enabled) return;
+    if (record.agent !== agent) rebindRecord(record, agent);
+    syncCwd(record);
+    // cwd 刚从空/旧值变为新值：targets 是按旧 cwd 解析的，先按真实工作区重算。
+    // 仅 cwd 变化时读配置文件，稳定会话每步只做只读工具表扫描。
+    if (record.planCwd !== record.cwd) {
+      try {
+        const plan = await resolveSessionPlan(record.cwd, record.agent?.id, record.defaultsSnapshot);
+        record.defaultsSnapshot ??= plan.snapshot;
+        record.restrictTargets = plan.restrict;
+        record.planCwd = record.cwd;
+        record.verifySignature = undefined;
+        record.verifyClean = undefined;
+        applyRestrictions(record);
+        refreshPromptShadows(record);
+      } catch (error) {
+        logger.warn?.(`capability-panel: MCP 工作区解析失败（session ${record.agent?.id}）：${errMessage(error)}`);
+      }
+    }
+    const targets = record.restrictTargets;
+    if (targets.length === 0) return;
+    const tools = record.agent?.ctx?.get?.("tools");
+    if (typeof tools?.restrict !== "function") return;
+    const visible = visibleToolNames(tools, record.agent);
+    if (visible === undefined) return;
+    const signature = visible.join("\u0000");
+    if (record.verifySignature === signature && record.verifyClean === true) return;
+    const servers = new Set(targets.map((target) => target.serverName));
+    const leaking = visible.filter((name) => {
+      const serverName = mcpServerOfTool(name);
+      return serverName !== undefined && servers.has(serverName) && !record.unremovable.has(name);
+    });
+    if (leaking.length === 0) {
+      record.verifySignature = signature;
+      record.verifyClean = true;
+      return;
+    }
+    // 上一代已生效的 deny 与残留取并集：既保留既有屏蔽，又补上漏项。
+    const deny = [...new Set([...record.appliedDeny, ...leaking])].sort((a, b) => a.localeCompare(b));
+    const previous = record.restrictions.map((entry) => ({ ...entry }));
+    disposeRestrictions(record);
+    const outcome = applyRestrictWithRetry(tools, deny);
+    if (outcome.state === "applied") {
+      if (typeof outcome.dispose === "function") record.restrictDisposers.push(outcome.dispose);
+      record.appliedDeny = outcome.deny;
+      record.restrictions = targets.map((target) => ({ key: target.key, state: "applied" as const }));
+    } else {
+      record.restrictions = targets.map((target) => ({
+        key: target.key,
+        state: outcome.state,
+        ...(outcome.error !== undefined ? { error: outcome.error } : {}),
+      }));
+      if (previous.length > 0) {
+        // 提交失败：保留上一代可解释状态（避免面板从 applied 掉成空白）。
+        for (const entry of previous) {
+          if (!record.restrictions.some((item) => item.key === entry.key)) record.restrictions.push(entry);
+        }
+      }
+    }
+    // 提交后仍在可见表里 ⇒ scoped 注册，restrict 移不走。
+    const after = new Set(visibleToolNames(tools, record.agent) ?? []);
+    const stillServers = new Set<string>();
+    for (const name of leaking) {
+      if (!after.has(name)) continue;
+      record.unremovable.add(name);
+      const serverName = mcpServerOfTool(name);
+      if (serverName !== undefined) stillServers.add(serverName);
+    }
+    if (stillServers.size > 0) {
+      for (const target of targets) {
+        if (!stillServers.has(target.serverName)) continue;
+        const entry = record.restrictions.find((item) => item.key === target.key);
+        if (entry !== undefined) {
+          entry.state = "failed";
+          entry.error = RESTRICT_SCOPED_VISIBLE;
+        } else {
+          record.restrictions.push({ key: target.key, state: "failed", error: RESTRICT_SCOPED_VISIBLE });
+        }
+      }
+    }
+    record.verifySignature = signature;
+    record.verifyClean = true;
   }
 
   /** 释放本 session 上一代的全部「服务器指令段」遮蔽（同步；换代前调用）。 */
@@ -1229,6 +1421,7 @@ export function createMcpLoader(ctx: any, deps: McpLoaderDeps = {}): McpLoader {
     try {
       // 先恢复落盘的会话级开关（resolveSessionPlan 要读 sessionToggles）；
       // 幂等，失败降级为"无显式覆盖"（跟随项目默认），不阻断挂载。
+      syncCwd(record);
       await hydrateToggles(typeof record.agent?.id === "string" ? record.agent.id : undefined, metaOf(record));
       // 首轮前 prime 刚按同一份 plan 应用过 restrict / 指令段影子：此处**不能**
       // 先解除它们——宿主可能正在组装首轮请求，短暂空窗会让首轮工具表/提示词
@@ -1252,6 +1445,7 @@ export function createMcpLoader(ctx: any, deps: McpLoaderDeps = {}): McpLoader {
       const plan = await resolveSessionPlan(record.cwd, record.agent?.id, record.defaultsSnapshot);
       record.defaultsSnapshot ??= plan.snapshot;
       record.restrictTargets = plan.restrict;
+      record.planCwd = record.cwd;
       for (const { key, entry } of plan.session) {
         const config = toClientConfig(key, entry, record.projectRoot ?? record.cwd);
         const serverName = config.serverName;
@@ -1307,10 +1501,13 @@ export function createMcpLoader(ctx: any, deps: McpLoaderDeps = {}): McpLoader {
   async function primeSessionRestrictions(record: SessionRecord): Promise<void> {
     if (!enabled) return;
     try {
+      syncCwd(record);
       await hydrateToggles(typeof record.agent?.id === "string" ? record.agent.id : undefined, metaOf(record));
       const plan = await resolveSessionPlan(record.cwd, record.agent?.id, record.defaultsSnapshot);
       record.defaultsSnapshot ??= plan.snapshot;
       record.restrictTargets = plan.restrict;
+      record.planCwd = record.cwd;
+      record.planCwd = record.cwd;
       applyRestrictions(record);
       // 项目层此刻可能还没挂载：用「本代计划挂载」的 serverName 做排除，避免
       // 影子段与随后挂载的项目层同名段抢注册（与 remount 的排除口径一致）。
@@ -1334,26 +1531,38 @@ export function createMcpLoader(ctx: any, deps: McpLoaderDeps = {}): McpLoader {
    */
   function mountAgent(agent: any): Promise<void> | void {
     if (agent?.ctx === undefined || agent?.id === undefined) return;
-    if (sessions.has(agent.id)) return;
     const cwd = typeof agent.session?.header?.cwd === "string" ? agent.session.header.cwd : undefined;
-    const record: SessionRecord = {
-      agent,
-      cwd,
-      projectRoot: cwd !== undefined ? findProjectRoot(cwd) : undefined,
-      fibers: [],
-      restrictDisposers: [],
-      mounts: [],
-      restrictions: [],
-      appliedDeny: [],
-      restrictTargets: [],
-      promptShadows: new Map(),
-      promptShadowFailures: new Map(),
-      resourceListHidden: new Set(),
-      queue: Promise.resolve(),
-    };
-    sessions.set(agent.id, record);
-    // 资源清单过滤器与会话同生命周期（与 remount 解耦：监听器只注册一次）。
-    installResourceListFilter(record);
+    let record = sessions.get(agent.id);
+    if (record !== undefined) {
+      // resume / 重启后同一 sessionId 会得到新的 agent ctx：重绑并重新
+      // prime + remount，不能因「已有记录」直接返回（旧 ctx 上的一切已释放）。
+      if (record.agent === agent) return;
+      rebindRecord(record, agent);
+      if (cwd !== undefined) {
+        record.cwd = cwd;
+        record.projectRoot = findProjectRoot(cwd);
+      }
+    } else {
+      record = {
+        agent,
+        cwd,
+        projectRoot: cwd !== undefined ? findProjectRoot(cwd) : undefined,
+        fibers: [],
+        restrictDisposers: [],
+        mounts: [],
+        restrictions: [],
+        appliedDeny: [],
+        unremovable: new Set<string>(),
+        restrictTargets: [],
+        promptShadows: new Map(),
+        promptShadowFailures: new Map(),
+        resourceListHidden: new Set(),
+        queue: Promise.resolve(),
+      };
+      sessions.set(agent.id, record);
+      // 资源清单过滤器与会话同生命周期（与 remount 解耦：监听器只注册一次）。
+      installResourceListFilter(record);
+    }
     // prime 与 remount 严格串行：remount 排在 prime 完成后执行，避免它的
     // disposeRestrictions / disposePromptShadows 与 prime 的挂载交错。
     const prime = primeSessionRestrictions(record);
@@ -1384,6 +1593,22 @@ export function createMcpLoader(ctx: any, deps: McpLoaderDeps = {}): McpLoader {
     // 重算各 session 的屏蔽清单：restrict 只能按当前已注册的名字屏蔽，首轮
     // 名单可能漏掉后到的工具。微任务合并 + 幂等短路，不会与自身形成循环。
     ctx.on("tools/change", () => scheduleRestrictionRefresh());
+    // 请求组装前的最终复核（与 Tools 域同款）：MCP 注册迟到 / 首轮枚举漏项时，
+    // tools/change + appliedDeny 短路可能把「没算出来」当收敛；这里读真实可见
+    // 工具表补提交。同步、幂等，无残留时只做一次只读扫描。
+    ctx.on("agent/pre-step", async (payload: any, next: any) => {
+      try {
+        const agent = payload?.agent;
+        const sessionId = typeof agent?.id === "string" ? agent.id : undefined;
+        if (enabled && sessionId !== undefined) {
+          const record = sessions.get(sessionId);
+          if (record !== undefined) await verifyRestrictions(record, agent);
+        }
+      } catch (error) {
+        logger.warn?.(`capability-panel: MCP 请求前复核失败：${errMessage(error)}`);
+      }
+      return typeof next === "function" ? next() : undefined;
+    });
     // 插件加载时已经存活的 agent（resume / 历史 session）补挂。
     for (const agent of ctx.get("agents")?.list?.() ?? []) {
       mountAgent(agent);

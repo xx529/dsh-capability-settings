@@ -782,7 +782,7 @@ export interface ClientToolsUnit extends ClientVisibilityFields {
     lockedReason?: string;
     /** 上一次 restrict / 预设 guard 的降级状态（仅传了 sessionId 时）。 */
     restriction?: {
-        state: "applied" | "skipped" | "failed";
+        state: "applied" | "pending" | "skipped" | "failed";
         error?: string;
     };
 }
@@ -869,6 +869,18 @@ export interface ToolsApi {
         unit: string;
         sessionId?: string;
     }): Promise<ClientToolsInspect>;
+    /**
+     * 手动复核当前会话的 restrict 生效状态（面板 `pending` / `failed` 的入口）。
+     *
+     * 正常由 `tools/change` 与请求前复核自动收敛；本方法幂等，只补交「配置要求
+     * 关闭但工具仍可见」的差集。`applied` = 复核后生效的 deny 工具数。
+     */
+    retry(input?: {
+        sessionId?: string;
+    }): Promise<{
+        ok: true;
+        applied: number;
+    }>;
 }
 /** 三域名称（批量端点的 `domains` 取值）。 */
 export type SessionBulkDomain = "skills" | "mcp" | "tools";

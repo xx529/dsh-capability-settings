@@ -183,7 +183,15 @@ RPC 返回形状有硬约束（见 `src/remote.ts` 文件头）：传输层恒�
 5. **全局实例无法按项目卸载**，所以「关掉」一律用 `tools.restrict({ deny })` 按
    agent 作用域屏蔽 `mcp__<serverName>__*`。契约：空名单 / 未知名字 / scope-local
    名字会**失败** ⇒ 必须先用 `ctx.root.get("tools").schemas()` 取确切工具名，
-   找不到就降级成 `skipped`，绝不调用空 filter。
+   找不到时**不要**再当作「已收敛」：状态记 **`pending`**（注册表未稳定，等
+   `tools/change` / 每轮 `agent/pre-step` 自动重试），绝不调用空 filter；只有
+   宿主没有 `restrict` / 名字被拒绝才是 `skipped`，提交后仍可见（scoped 注册）
+   是 `failed`。**`appliedDeny` 短路只代表「名单没变」，不代表「配置要求关闭的
+   工具已经不在表里」**——`src/mcp/loader.ts` 与 `src/tools/manager.ts` 都有
+   `verifyRestrictions` / `verifyRecord`：每轮 `agent/pre-step` 读
+   `agent.ctx.get("tools").schemas(agent)` 的真实可见表求差集，发现残留补提交；
+   会话重建（resume / 重启）时同一 sessionId 的新 agent ctx 会重绑记录并重新
+   prime / remount，不能因「sessions 里已有记录」直接返回。
    **同时必须遮蔽「服务器指令」系统提示词段**：`tools.restrict` 只过滤工具表，宿主
    `@deepseek-ai/dsh-mcp-client` 的 `registerServerContext()` 还会把 server 的
    `instructions` 注册成系统提示词段（`name: "mcp:<serverName>"`、`order =

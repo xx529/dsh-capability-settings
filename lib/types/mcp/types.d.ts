@@ -165,11 +165,13 @@ export interface McpRestrictionView {
     /** 被屏蔽的全局 server 条目键。 */
     key: string;
     /**
-     * `applied` = 已生效；`skipped` = 当前没有可屏蔽的全局工具（server 尚未
-     * 连接、或宿主未注册任何该 server 的工具），本次未调用 restrict；
-     * `failed` = restrict 调用抛错（已降级，全局工具对本会话仍可见）。
+     * `applied` = 已生效；`pending` = 配置要求关闭但当前没有可提交的工具名
+     * （server 尚未连接 / 注册表未稳定），已排队等待注册后自动重试；
+     * `skipped` = 宿主管不了（没有 restrict，或名字被宿主拒绝）；
+     * `failed` = restrict 调用抛错，或提交后工具仍可见（scoped 注册，按契约
+     * restrict 只过滤继承层）。
      */
-    state: "applied" | "skipped" | "failed";
+    state: "applied" | "pending" | "skipped" | "failed";
     error?: string;
 }
 /** 某个 session（或全局层）的 MCP 实时挂载状态视图。 */
