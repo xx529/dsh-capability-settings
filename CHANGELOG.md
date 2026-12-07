@@ -3,7 +3,7 @@
 本项目遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，
 版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
-## [Unreleased]
+## [1.20.0] - 2026-12-07
 
 ### 新增
 
@@ -36,7 +36,8 @@
 ### 内部
 
 - `WorkspaceVisibility.jevExcluded` / `CapabilityDefaults.jevExcluded`；
-  `jevExcludedIn` / `jevExcludedWorkspaceCount`（`src/shared/visibility.ts`）。
+  `jevExcludedIn`（`src/shared/visibility.ts`）与客户端
+  `workspaceJevExcludedOf` / `jevExcludedCountOf`（`src/client/visibility.tsx`）。
 - 新增 `tests/jev-exclusion.test.mjs`（18 条：设置侧默认值 / 切换 / 持久化 /
   老数据 v1+v2 兼容 / 非法输入 / RPC 形状；v1.21 追加枚举出口过滤——enumerate /
   rank 结果不含排除项、apply 不把它当未勾选关闭、未排除正常、读失败 fail-open、
@@ -44,10 +45,9 @@
   （**先 bundle 再跑**，避免 `tsc` 覆写 `lib/client.js` 导致安装后的客户端不是最新）。
 - 新增 `notes/verify/v1.20-jev-exclusion-ui.mjs`（jsdom，4/4）：默认全参与、
   单条即时保存、失败可见反馈、批量保存原样带回 `jevExcluded`。
-- 验证：`pnpm typecheck`、`pnpm test`（13/13）、`pnpm build`；`node
+- 验证：`pnpm typecheck`、`pnpm test`（18/18）、`pnpm build`；`node
   notes/verify/v1.20-jev-exclusion-ui.mjs`（4/4）；既有
   `node notes/verify/v21-visibility-ui.mjs` 23/24（V21-UI-02 为改动前既有失败）。
-- v1.21 枚举出口过滤：`pnpm typecheck`、`pnpm test`（18/18）、`pnpm build`。
 - 真机（隔离 `DSH_HOME=.verify-home` + web profile）：23 个工作区默认全参与，
   关闭 `dsh-capability-settings` 工作区后写盘 / 刷新仍生效 / API 读回 true；
   截图 `docs/evidence/v1.20/jev-exclusion-{default,off}.png`。
