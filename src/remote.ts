@@ -172,7 +172,8 @@ export interface PanelRpcService {
      *
      * 入参 `{domain:"skills"|"mcp"|"tools", key, cwd?}` →
      * `{ok:true, excluded:boolean}` / `{ok:false, errors}`。只读、不写盘；
-     * `cwd` 缺省 = 全局视图 ⇒ 恒 false。给 dsh-commander 的 Jev 消费。
+     * `cwd` 缺省 = 全局视图 ⇒ 恒 false。只读诊断入口；Jev 侧过滤见
+     * `enumerateCapabilities()` 出口（v1.21）。
      */
     jevExcluded(input: unknown): Promise<unknown>;
     /**

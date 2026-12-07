@@ -19,26 +19,35 @@
   `{ok:true,excluded}`）、`overrides.globalGet`（`visibility` 原样带标记）、宿主
   `ctx.capabilityPanel.overrides.isJevExcluded(domain,key,cwd?)`；写入口
   `overrides.setJevExcluded`（严格校验：非布尔 / 空 workspace / 未知域一律拒绝）。
-  契约：`docs/architecture/jev-capability-decision.md` §15（给 dsh-commander 的消费方式）。
+  契约：`docs/architecture/jev-capability-decision.md` §15（设置侧 + 枚举出口消费契约）。
 
 ### 变更
 
+- **Jev 侧过滤生效（v1.21）**：`enumerateCapabilities()` 出口按当前工作区剔除
+  `jevExcluded:true` 的能力；`jev.rank` / `jev.apply` / 派生动态选择共用该入口，
+  apply 不再把排除项当「未勾选」关闭。读失败 / 旧装配 / 无工作区上下文 fail-open
+  （全部参与）；`capabilityDefaults` 的 `visible`、三域 list、UI / RPC / 存储格式
+  均不变，dsh-commander 零改动。
 - 可见范围弹层标题改为「可见范围与 Jev · <能力名>」，表格扩为四列；详情摘要
   在存在排除项时追加「Jev：N 个工作区不参与」。
-- 本期**不做** Jev 侧过滤、按工作区整体开关、按能力全局开关；dsh-commander 未改动。
+- 本期**不做**按工作区整体开关、按能力全局开关；不改 `visible` /
+  `defaultEnabled` 的既有优先级。
 
 ### 内部
 
 - `WorkspaceVisibility.jevExcluded` / `CapabilityDefaults.jevExcluded`；
   `jevExcludedIn` / `jevExcludedWorkspaceCount`（`src/shared/visibility.ts`）。
-- 新增 `tests/jev-exclusion.test.mjs`（13 条，覆盖默认值 / 切换 / 持久化 /
-  老数据 v1+v2 兼容 / 非法输入 / RPC 形状）；`pnpm test` = `pnpm build` + node:test
+- 新增 `tests/jev-exclusion.test.mjs`（18 条：设置侧默认值 / 切换 / 持久化 /
+  老数据 v1+v2 兼容 / 非法输入 / RPC 形状；v1.21 追加枚举出口过滤——enumerate /
+  rank 结果不含排除项、apply 不把它当未勾选关闭、未排除正常、读失败 fail-open、
+  旧数据默认参与）；`pnpm test` = `pnpm build` + node:test
   （**先 bundle 再跑**，避免 `tsc` 覆写 `lib/client.js` 导致安装后的客户端不是最新）。
 - 新增 `notes/verify/v1.20-jev-exclusion-ui.mjs`（jsdom，4/4）：默认全参与、
   单条即时保存、失败可见反馈、批量保存原样带回 `jevExcluded`。
 - 验证：`pnpm typecheck`、`pnpm test`（13/13）、`pnpm build`；`node
   notes/verify/v1.20-jev-exclusion-ui.mjs`（4/4）；既有
   `node notes/verify/v21-visibility-ui.mjs` 23/24（V21-UI-02 为改动前既有失败）。
+- v1.21 枚举出口过滤：`pnpm typecheck`、`pnpm test`（18/18）、`pnpm build`。
 - 真机（隔离 `DSH_HOME=.verify-home` + web profile）：23 个工作区默认全参与，
   关闭 `dsh-capability-settings` 工作区后写盘 / 刷新仍生效 / API 读回 true；
   截图 `docs/evidence/v1.20/jev-exclusion-{default,off}.png`。

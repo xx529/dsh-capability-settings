@@ -28,6 +28,7 @@ import type { McpOpResult } from "../mcp/manager.js";
 import type { McpListResult, McpRuntimeView } from "../mcp/types.js";
 import type { SessionSkillOpResult, SessionSkillView } from "../skills/session.js";
 import type { ToolsListView, ToolsSetSessionResult } from "../tools/types.js";
+import type { VisibilityDomain } from "../shared/visibility.js";
 import type { JevApplyResult, JevApplySkipped, JevCapability, JevHostContext, JevLogger, JevPendingOutcome } from "./types.js";
 /**
  * 枚举/写入依赖的宿主服务（结构子集）。
@@ -104,6 +105,20 @@ export interface JevCapabilityService {
             units: string[];
             enabled: boolean | undefined;
         }): Promise<ToolsSetSessionResult>;
+    };
+    /**
+     * 可选：overrides 服务（能力 × 工作区 Jev 排除，契约 §15）。
+     *
+     * 只用到批量默认态快照：内部一次读全局文件，并走与面板可见性相同的
+     * 「projectRoot 精确 → cwd 精确 → 最长前缀」工作区匹配口径。缺省（旧装配 /
+     * 半升级）时枚举不做排除判定，全部参与（fail-open）。
+     */
+    overrides?: {
+        capabilityDefaultsMany(domain: VisibilityDomain, keys: readonly string[], cwd?: string): Promise<{
+            get(key: string): {
+                jevExcluded?: boolean;
+            } | undefined;
+        }>;
     };
     /**
      * 可选：从全局工具注册表反推某个 MCP server 的工具（name + description）。

@@ -44,8 +44,8 @@
  *
  * **v1.20 · 能力 × 工作区 Jev 排除标记**：`visibility.<domain>.<key>.workspaces[ws]`
  * 上的可选 `jevExcluded`（true = 不参与 Jev，缺省 false = 参与）。读写入口
- * {@link isJevExcluded} / {@link setJevExcluded}；本插件只负责设置侧，Jev 侧的
- * 过滤由 dsh-commander 消费同一字段（契约见 `docs/architecture/jev-capability-decision.md`）。
+ * {@link isJevExcluded} / {@link setJevExcluded}；v1.21 起 Jev 侧过滤在
+ * `enumerateCapabilities()` 出口消费该字段（契约见 `docs/architecture/jev-capability-decision.md` §15）。
  *
  * @module dsh-capability-settings/overrides/manager
  */

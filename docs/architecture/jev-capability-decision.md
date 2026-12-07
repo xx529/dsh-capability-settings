@@ -3,7 +3,7 @@
 | 项 | 值 |
 |---|---|
 | 文档 ID | `docs/architecture/jev-capability-decision.md`（本文件） |
-| 版本 | v1.4（v1.20 追加 §15「能力 × 工作区 Jev 排除」设置侧契约；v1.3 空 plan / v1.2 apply 批量并发不变） |
+| 版本 | v1.5（v1.21 起 §15 的 Jev 排除在 `enumerateCapabilities()` 出口生效；v1.4 v1.20 追加 §15 设置侧契约；v1.3 空 plan / v1.2 apply 批量并发不变） |
 | 日期 | 2026-12-07（§15 追加；§1–§14 仍为 2026-10-24 基线） |
 | 作者 | architect2（task-14） |
 | 上游依据 | `docs/specs/jev-auto-select.md` v1.3（WHAT/验收）、`docs/ux/jev-auto-select.md` v1.5（HOW-UI/文案）、`docs/research/jev-auto-select.md`（API 与仓库考古） |
@@ -1008,9 +1008,10 @@ async function rank(input: unknown, signal?: AbortSignal): Promise<JevRankResult
 
 ### 7.1 宿主侧枚举（唯一入口 `enumerateCapabilities({cwd, sessionId})`）
 
-> **v1.20 追加**：dsh-commander 接 Jev 过滤时，枚举阶段还要按 §15 跳过
-> `visibility.<domain>.<key>.workspaces[<cwd>].jevExcluded === true` 的能力；
-> 本仓库现有实现（`src/jev/**`）**本期不改**，标记只存储。
+> **v1.21 已实现**：`enumerateCapabilities()` 出口按 §15 剔除
+> `visibility.<domain>.<key>.workspaces[<cwd>].jevExcluded === true` 的能力。
+> `jev.rank` / `jev.apply` / 派生动态选择共用该入口，因此都天然看不到排除项；
+> 读失败 / 旧装配 / 无工作区上下文时 fail-open（全部参与）。
 
 调用既有服务（**不新增枚举 RPC**）：
 
@@ -1930,11 +1931,12 @@ task-14（本文）
 
 ---
 
-## 15. 能力 × 工作区 Jev 排除（v1.20 · 设置侧契约）
+## 15. 能力 × 工作区 Jev 排除（v1.20 设置侧 · v1.21 枚举出口过滤）
 
-> 本节只定义**设置侧**：字段落库、读写 API 与消费方式。Jev 侧的候选过滤在
-> **dsh-commander**（本仓库 `src/jev/**` 不实现、也不在本期改动）。
-> 本节是给 dsh-commander 的 Jev 消费契约；实现方未接入前，标记只存储、不生效。
+> 本节定义**设置侧**（字段落库、读写 API）与**消费侧**（Jev 枚举出口过滤）。
+> v1.21 起过滤在 `enumerateCapabilities()` 出口实现（`src/jev/apply.ts`）：
+> `jev.rank`、`jev.apply` 与派生动态选择共用同一枚举入口，命中项不进入枚举结果，
+> 因此 apply 也不会把它当「未勾选」关闭；dsh-commander 仍只调 rank/apply，**零改动**。
 
 ### 15.1 字段与语义
 
@@ -1981,7 +1983,7 @@ task-14（本文）
   一律按「参与」；首次关闭某条时只在对应条目落下 `true`，`false` 会删除字段
   （文件最小化）。不认识的版本仍整份拒绝（沿用既有规则）。
 
-### 15.2 读 API（给 dsh-commander）
+### 15.2 读 API（设置侧 / 诊断 / 自读文件的消费方）
 
 四种读法任选其一，语义完全一致：
 
@@ -2005,15 +2007,11 @@ task-14（本文）
 4. **直接读文件**：按 §15.1 的路径读 JSON（消费方需自己处理文件缺失 / 权限 /
    并发读；写路径必须走本插件 API，不要直接写文件）。
 
-消费建议（dsh-commander 的 Jev 枚举）：
+消费方式：
 
-```ts
-for (const capability of enumerateCapabilities({ cwd, sessionId })) {
-  if (capability.jevExcluded) continue; // 已在枚举阶段排除
-  candidates.push(capability);
-}
-// 或逐条：await overrides.isJevExcluded(capability.domain, capability.key, cwd)
-```
+- **v1.21 起无需自行过滤**：`enumerateCapabilities({cwd, sessionId})` 已在出口剔除
+  排除项，`jev.rank` / `jev.apply` 直接拿到过滤后的集合；
+- 自读文件的消费方仍可按上面的 API 逐条判断（`excluded === true` ⇒ 跳过）。
 
 注意：**不要**把 `jevExcluded` 当作「不可见」或「默认关闭」使用——
 `visible:false` 会让能力在工作区列表 / 首屏 / 运行时全部消失，而 `jevExcluded:true`
@@ -2044,8 +2042,12 @@ RPC `overrides.setJevExcluded`（**单条即时保存**）：
 
 ### 15.4 明确不做（本期边界）
 
-- **Jev 侧过滤不实现**：本仓库不改 `src/jev/**`，也不改 dsh-commander；标记先落库，
-  由 dsh-commander 后续接入。
+- **不改 dsh-commander**：过滤在 `enumerateCapabilities()` 出口完成，commander
+  仍只调 `jev.rank` / `jev.apply`（派发 Jev 只送 name/path/what/最近会话标题，
+  不读能力数据）。
+- **不改语义**：`jevExcluded` = 不被 Jev 挑选（能力保持工作区默认状态），不是
+  「关闭」；关闭用 `defaultEnabled:false`，从列表/运行时消失用 `visible:false`。
+- **不改** `capabilityDefaults` 的 `visible`、三域 list、UI / RPC、存储格式。
 - **不做按工作区整体开关**（「这个工作区对所有能力都不参与 Jev」）。
 - **不做按能力全局开关**（「这个能力在所有工作区都不参与 Jev」）；只做能力 × 工作区。
 - 不改 `visible` / `defaultEnabled` 的既有优先级，不引入新的覆盖层。

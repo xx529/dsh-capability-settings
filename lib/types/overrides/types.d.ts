@@ -320,8 +320,8 @@ export interface CapabilityDefaults {
     /**
      * v1.20：该能力在当前工作区是否**不参与 Jev 判断**（缺省 false = 参与）。
      *
-     * 与 `visible` / 默认态独立；全局视图恒 false。只做设置侧投影，运行时的 Jev
-     * 过滤由 dsh-commander 消费同一份文件/API（本插件不实现）。
+     * 与 `visible` / 默认态独立；全局视图恒 false。v1.21 起由
+     * `enumerateCapabilities()` 出口消费并剔除（本字段只是设置侧投影）。
      */
     jevExcluded: boolean;
 }

@@ -33,6 +33,8 @@ import type { SessionSkillOpResult, SessionSkillView } from "../skills/session.j
 import type { ToolsListView, ToolsSetSessionResult } from "../tools/types.js";
 import { runWithConcurrency } from "../shared/concurrency.js";
 import { errMessage } from "../shared/errors.js";
+import { VISIBILITY_DOMAINS } from "../shared/visibility.js";
+import type { VisibilityDomain } from "../shared/visibility.js";
 import { describeExternalMcp, describeMcpServer, describePluginUnit } from "./descriptors.js";
 import { redact } from "./config-file.js";
 import { capabilityId, DESCRIPTION_LIMIT, truncateCodepoints, WHEN_TO_USE_LIMIT } from "./rank.js";
@@ -108,6 +110,20 @@ export interface JevCapabilityService {
       units: string[];
       enabled: boolean | undefined;
     }): Promise<ToolsSetSessionResult>;
+  };
+  /**
+   * 可选：overrides 服务（能力 × 工作区 Jev 排除，契约 §15）。
+   *
+   * 只用到批量默认态快照：内部一次读全局文件，并走与面板可见性相同的
+   * 「projectRoot 精确 → cwd 精确 → 最长前缀」工作区匹配口径。缺省（旧装配 /
+   * 半升级）时枚举不做排除判定，全部参与（fail-open）。
+   */
+  overrides?: {
+    capabilityDefaultsMany(
+      domain: VisibilityDomain,
+      keys: readonly string[],
+      cwd?: string,
+    ): Promise<{ get(key: string): { jevExcluded?: boolean } | undefined }>;
   };
   /**
    * 可选：从全局工具注册表反推某个 MCP server 的工具（name + description）。
@@ -265,6 +281,55 @@ async function resolveMcpTools(
     return normalizeTools(await service.mcpTools(serverName));
   } catch {
     return undefined;
+  }
+}
+
+/** 能力域 → 可见性域（契约 §15 的 `visibility.<domain>.<key>`）。 */
+const JEV_EXCLUSION_DOMAIN: Record<JevCapability["kind"], VisibilityDomain> = {
+  skill: "skills",
+  mcp: "mcp",
+  tool: "tools",
+};
+
+/** 能力 → 可见性 key（§15：技能名 / MCP serverName / Tools 单元 id）。 */
+function jevExclusionKeyOf(capability: JevCapability): string {
+  if (capability.write.type === "skills") return capability.write.name;
+  if (capability.write.type === "mcp") return capability.write.serverName;
+  return capability.write.unit;
+}
+
+/**
+ * 剔除当前工作区标记为「不参与 Jev」的能力（契约 §15；v1.21 起在枚举出口生效）。
+ *
+ * `enumerateCapabilities` 是 rank / apply / 派生动态选择共用的唯一枚举入口，
+ * 在此剔除后三条路径天然看不到排除项（apply 也不会把它们当「未勾选」关闭）。
+ *
+ * fail-open：没有 overrides 服务（旧装配）/ 无 cwd（全局视图恒参与）/ 读取失败
+ * 时原样返回。命中判定走 `capabilityDefaultsMany`（与面板可见性同一计算口径），
+ * 一个域一次读文件，避免按能力逐条读盘。
+ */
+async function filterJevExcluded(
+  service: JevCapabilityService,
+  caps: JevCapability[],
+  cwd: string | undefined,
+  logger?: JevLogger,
+): Promise<JevCapability[]> {
+  const overrides = service.overrides;
+  if (overrides === undefined || cwd === undefined || caps.length === 0) return caps;
+  try {
+    const excluded = new Set<string>();
+    for (const domain of VISIBILITY_DOMAINS) {
+      const rows = caps.filter((cap) => JEV_EXCLUSION_DOMAIN[cap.kind] === domain);
+      if (rows.length === 0) continue;
+      const defaults = await overrides.capabilityDefaultsMany(domain, rows.map(jevExclusionKeyOf), cwd);
+      for (const cap of rows) {
+        if (defaults.get(jevExclusionKeyOf(cap))?.jevExcluded === true) excluded.add(cap.id);
+      }
+    }
+    return excluded.size === 0 ? caps : caps.filter((cap) => !excluded.has(cap.id));
+  } catch (error) {
+    logger?.warn?.(`capability-panel: Jev 排除标记读取失败，按全部参与处理（${redact(errMessage(error), [])}）`);
+    return caps;
   }
 }
 
@@ -485,7 +550,9 @@ export async function enumerateCapabilities(options: {
 
   /** 固定序 skill → mcp → tool（与 `compareRankItems` 同步）。 */
   const KIND_ORDER: Record<JevCapability["kind"], number> = { skill: 0, mcp: 1, tool: 2 };
-  return [...byId.values()].sort((a, b) => {
+  // §15：排除项在枚举出口剔除（rank / apply / 派生动态选择共用本入口）。
+  const capabilities = await filterJevExcluded(service, [...byId.values()], cwd, logger);
+  return capabilities.sort((a, b) => {
     if (a.kind !== b.kind) return KIND_ORDER[a.kind] - KIND_ORDER[b.kind];
     return a.name.localeCompare(b.name);
   });

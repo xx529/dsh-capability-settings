@@ -140,11 +140,13 @@ Skills / MCP / Tools（Tools 以插件为单元），一次请求批量打 0–1
 - **会话**：首屏/「能力」Tab 复用现有 v18/v19 界面，只列可见能力、计数为可见口径；
   不可见能力不出现也不能在会话里打开（宿主返回业务失败），开关仍写
   `session-capabilities.json`。
-- **参与 Jev 判断（v1.20）**：可见范围弹层新增「参与 Jev」列，**能力 × 工作区**
-  各自设置，默认全部参与；关掉 = 该工作区里这个能力不作为 Jev 的候选/判断依据
-  （即时保存，独立于「保存」按钮与可见性/默认开关）。本期只做设置侧：
-  标记落库 + 面板 + 对外 API；Jev 侧过滤由 dsh-commander 后续消费
-  （字段与消费方式见 `docs/architecture/jev-capability-decision.md` §15）。
+- **参与 Jev 判断（v1.20 设置 / v1.21 生效）**：可见范围弹层新增「参与 Jev」列，
+  **能力 × 工作区**各自设置，默认全部参与；关掉 = 该工作区里这个能力不作为 Jev
+  的候选/判断依据（即时保存，独立于「保存」按钮与可见性/默认开关）。v1.21 起
+  过滤落在 `enumerateCapabilities()` 出口，`jev.rank` / `jev.apply` / 派生动态
+  选择共用该入口，dsh-commander 零改动；读失败 / 旧装配 / 无工作区上下文时
+  fail-open 全部参与（字段与消费契约见
+  `docs/architecture/jev-capability-decision.md` §15）。
 
   ![能力 × 工作区「参与 Jev」——默认全部参与](docs/evidence/v1.20/jev-exclusion-default.png)
   ![关掉某个工作区后显示「不参与」（即时保存）](docs/evidence/v1.20/jev-exclusion-off.png)
