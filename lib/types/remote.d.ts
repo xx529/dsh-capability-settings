@@ -163,6 +163,23 @@ export interface PanelRpcService {
          * `{ok:true, conflicts:[{workspace,projectRoot}]}` / `{ok:false, errors}`。
          */
         visibilityConflicts(input: unknown): Promise<unknown>;
+        /**
+         * v1.20：读某能力在某工作区是否**不参与 Jev 判断**（缺省参与）。
+         *
+         * 入参 `{domain:"skills"|"mcp"|"tools", key, cwd?}` →
+         * `{ok:true, excluded:boolean}` / `{ok:false, errors}`。只读、不写盘；
+         * `cwd` 缺省 = 全局视图 ⇒ 恒 false。给 dsh-commander 的 Jev 消费。
+         */
+        jevExcluded(input: unknown): Promise<unknown>;
+        /**
+         * v1.20：切换「能力 × 工作区」的 Jev 参与标记（即时保存，单条）。
+         *
+         * 入参 `{domain, key, workspace, excluded:boolean}` → `{ok:true}` /
+         * `{ok:false, errors}`。只改 `visibility.<domain>.<key>.workspaces[workspace]
+         * .jevExcluded`，保留同工作区的 `visible` / `defaultEnabled`；`excluded:false`
+         * 删除字段（默认参与）。非法值（非布尔 / 空 workspace / 未知域）拒绝且不写盘。
+         */
+        setJevExcluded(input: unknown): Promise<unknown>;
     };
     /** Prompt 域：首轮注入的指令文件（只读列表 / 编辑 / 可见范围 / 项目默认 / 会话冻结清单）。 */
     prompt: PromptManager;

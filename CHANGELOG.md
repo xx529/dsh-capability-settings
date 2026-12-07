@@ -3,6 +3,46 @@
 本项目遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，
 版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [Unreleased]
+
+### 新增
+
+- **能力 × 工作区「不参与 Jev 判断」（v1.20）**：可见范围弹层新增「参与 Jev」列。
+  每个能力在每个工作区各有一份设置，**默认参与**；关掉 = 该工作区里这个能力
+  不作为 Jev 的候选/判断依据。切换**即时保存**（单条 `overrides.setJevExcluded`），
+  失败在弹层内可见报错；与「可见」「默认」列相互独立，保存可见性时标记原样保留。
+- **存储字段**：`capability-global-overrides.json` 的
+  `visibility.<domain>.<key>.workspaces[<workspace path>].jevExcluded`（可选布尔，
+  缺省 / 旧数据 = `false`）。加性字段，**不升版本**；v1 / v2 老文件读取即参与，
+  `false` 删除字段、文件保持最小化。
+- **对外暴露**：RPC `overrides.jevExcluded`（`{domain,key,cwd?}` →
+  `{ok:true,excluded}`）、`overrides.globalGet`（`visibility` 原样带标记）、宿主
+  `ctx.capabilityPanel.overrides.isJevExcluded(domain,key,cwd?)`；写入口
+  `overrides.setJevExcluded`（严格校验：非布尔 / 空 workspace / 未知域一律拒绝）。
+  契约：`docs/architecture/jev-capability-decision.md` §15（给 dsh-commander 的消费方式）。
+
+### 变更
+
+- 可见范围弹层标题改为「可见范围与 Jev · <能力名>」，表格扩为四列；详情摘要
+  在存在排除项时追加「Jev：N 个工作区不参与」。
+- 本期**不做** Jev 侧过滤、按工作区整体开关、按能力全局开关；dsh-commander 未改动。
+
+### 内部
+
+- `WorkspaceVisibility.jevExcluded` / `CapabilityDefaults.jevExcluded`；
+  `jevExcludedIn` / `jevExcludedWorkspaceCount`（`src/shared/visibility.ts`）。
+- 新增 `tests/jev-exclusion.test.mjs`（13 条，覆盖默认值 / 切换 / 持久化 /
+  老数据 v1+v2 兼容 / 非法输入 / RPC 形状）；`pnpm test` = `pnpm build` + node:test
+  （**先 bundle 再跑**，避免 `tsc` 覆写 `lib/client.js` 导致安装后的客户端不是最新）。
+- 新增 `notes/verify/v1.20-jev-exclusion-ui.mjs`（jsdom，4/4）：默认全参与、
+  单条即时保存、失败可见反馈、批量保存原样带回 `jevExcluded`。
+- 验证：`pnpm typecheck`、`pnpm test`（13/13）、`pnpm build`；`node
+  notes/verify/v1.20-jev-exclusion-ui.mjs`（4/4）；既有
+  `node notes/verify/v21-visibility-ui.mjs` 23/24（V21-UI-02 为改动前既有失败）。
+- 真机（隔离 `DSH_HOME=.verify-home` + web profile）：23 个工作区默认全参与，
+  关闭 `dsh-capability-settings` 工作区后写盘 / 刷新仍生效 / API 读回 true；
+  截图 `docs/evidence/v1.20/jev-exclusion-{default,off}.png`。
+
 ## [1.19.7] - 2026-11-30
 
 ### 新增

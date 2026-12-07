@@ -973,7 +973,7 @@ button.skp-dock-rail-fail:hover{filter:brightness(.9);}
 .skp-vis-detail-head .skp-btn{flex:none;}
 .skp-vis-modal-note{font-size:12.5px;line-height:1.6;color:var(--skp-text-3);}
 .skp-vis-table{display:flex;flex-direction:column;border:1px solid var(--skp-border);border-radius:var(--skp-radius-sm);overflow:hidden;}
-.skp-vis-table-head,.skp-vis-table-row{display:grid;grid-template-columns:minmax(0,1fr) 120px 150px;align-items:center;gap:8px;padding:8px 10px;}
+.skp-vis-table-head,.skp-vis-table-row{display:grid;grid-template-columns:minmax(0,1fr) 96px 128px 142px;align-items:center;gap:8px;padding:8px 10px;}
 .skp-vis-table-head{position:sticky;top:0;z-index:1;background:var(--skp-fill);font-size:11.5px;color:var(--skp-text-3);}
 .skp-vis-table-row+.skp-vis-table-row{border-top:1px solid var(--skp-border);}
 .skp-vis-check{display:inline-flex;align-items:center;gap:6px;font-size:12.5px;color:var(--skp-text-2);cursor:pointer;}
@@ -988,8 +988,11 @@ button.skp-dock-rail-fail:hover{filter:brightness(.9);}
 .skp-vis-conflict-root{margin-left:auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:11px;color:var(--skp-text-3);}
 .skp-vis-check input{width:14px;height:14px;margin:0;accent-color:var(--dsw-alias-brand-primary,#4176e6);cursor:pointer;}
 .skp-vis-default-toggle{margin-left:0;}
+/* v1.20：参与 Jev 的即时保存开关（与默认列同排，标签更窄） */
+.skp-vis-jev-toggle{margin-left:0;}
+.skp-vis-jev-toggle .skp-row-default-label{max-width:76px;}
 /* v21.2：可见性 / 每工作区默认的生效范围说明（新建对话生效；已有对话保持原状）。 */
-.skp-vis-tip{flex:none;font-size:11.5px;line-height:1.6;color:var(--skp-text-3);word-break:break-word;}
+.skp-vis-tip,.skp-vis-jev-note{flex:none;font-size:11.5px;line-height:1.6;color:var(--skp-text-3);word-break:break-word;}
 /* v21.2 Skills 详情：Frontmatter / 触发规则区块（只读，来自 skills.read 的 spec）。 */
 .skp-frontmatter{flex:none;display:flex;flex-direction:column;gap:8px;margin:2px 0 10px;padding:10px 12px;border:1px solid var(--skp-border);border-radius:var(--skp-radius);background:var(--skp-fill);min-width:0;}
 .skp-frontmatter .skp-detail-inspect-head{margin:0;}

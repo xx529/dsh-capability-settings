@@ -42,12 +42,17 @@
  * 无工作区（cwd 为 undefined）时不适用任何项目级禁用：`sets()` 返回全空
  * 快照，`toggle()` 直接报错；全局层不受工作区影响。
  *
+ * **v1.20 · 能力 × 工作区 Jev 排除标记**：`visibility.<domain>.<key>.workspaces[ws]`
+ * 上的可选 `jevExcluded`（true = 不参与 Jev，缺省 false = 参与）。读写入口
+ * {@link isJevExcluded} / {@link setJevExcluded}；本插件只负责设置侧，Jev 侧的
+ * 过滤由 dsh-commander 消费同一字段（契约见 `docs/architecture/jev-capability-decision.md`）。
+ *
  * @module dsh-capability-settings/overrides/manager
  */
 import type { SkillDefaultSets } from "../shared/skill-defaults.js";
 import type { McpDefaultSets } from "../shared/mcp-defaults.js";
 import type { VisibilityDomain, VisibilitySets } from "../shared/visibility.js";
-import type { CapabilityDefaults, CapabilityDomain, GlobalOverrideToggleInput, GlobalOverridesView, GlobalVisibilityInput, OverridesSet, OverridesView, VisibilityConflict, VisibilitySetResult } from "./types.js";
+import type { CapabilityDefaults, CapabilityDomain, GlobalOverrideToggleInput, GlobalOverridesView, GlobalVisibilityInput, JevExclusionInput, JevExclusionResult, JevExclusionView, OverridesSet, OverridesView, VisibilityConflict, VisibilitySetResult } from "./types.js";
 /** 管理服务的构造依赖。 */
 export interface OverridesManagerDeps {
     dshHome?: string;
@@ -124,6 +129,9 @@ export declare function createOverridesManager(deps?: OverridesManagerDeps): {
         ok: false;
         errors: string[];
     }>;
+    isJevExcluded: (domain: VisibilityDomain, key: string, cwd?: string) => Promise<boolean>;
+    jevExcluded: (input: Record<string, unknown>) => Promise<JevExclusionView>;
+    setJevExcluded: (input: JevExclusionInput | Record<string, unknown>) => Promise<JevExclusionResult>;
     visibilitySets: () => Promise<VisibilitySets>;
     visibilityKeys: (domain: VisibilityDomain) => Promise<string[]>;
     invisibleKeys: (domain: VisibilityDomain, cwd?: string) => Promise<string[]>;

@@ -3,8 +3,8 @@
 | 项 | 值 |
 |---|---|
 | 文档 ID | `docs/architecture/jev-capability-decision.md`（本文件） |
-| 版本 | v1.3（空 plan = 关闭全部可应用能力；apply 批量/并发见 v1.2） |
-| 日期 | 2026-10-24 |
+| 版本 | v1.4（v1.20 追加 §15「能力 × 工作区 Jev 排除」设置侧契约；v1.3 空 plan / v1.2 apply 批量并发不变） |
+| 日期 | 2026-12-07（§15 追加；§1–§14 仍为 2026-10-24 基线） |
 | 作者 | architect2（task-14） |
 | 上游依据 | `docs/specs/jev-auto-select.md` v1.3（WHAT/验收）、`docs/ux/jev-auto-select.md` v1.5（HOW-UI/文案）、`docs/research/jev-auto-select.md`（API 与仓库考古） |
 | 下游任务 | task-15 backend、task-16 frontend、task-17 tester |
@@ -1008,6 +1008,10 @@ async function rank(input: unknown, signal?: AbortSignal): Promise<JevRankResult
 
 ### 7.1 宿主侧枚举（唯一入口 `enumerateCapabilities({cwd, sessionId})`）
 
+> **v1.20 追加**：dsh-commander 接 Jev 过滤时，枚举阶段还要按 §15 跳过
+> `visibility.<domain>.<key>.workspaces[<cwd>].jevExcluded === true` 的能力；
+> 本仓库现有实现（`src/jev/**`）**本期不改**，标记只存储。
+
 调用既有服务（**不新增枚举 RPC**）：
 
 | 调用 | 返回关键字段（只列用到的） | 用途 |
@@ -1924,3 +1928,124 @@ task-14（本文）
 | v1.2 | 2026-10-24 | **apply 执行器改批量/并发 + 筛选语义**（task-42/47/48，backend 已验证）：① `plan` = 已勾选集合 = 目标真值，选中启用 / 未选关闭（只改会话开关）；② 只写状态不一致项；③ **enable→disable 两阶段**，阶段内 skills 同一 tick 全部发起 + `allSettled`（注册表 effect 合并刷新）、MCP 并发 4；④ 阶段失败即停、按前态**逆序批量回滚**（同样批量）；⑤ 冷会话入队完整目标集合、激活后**复用同一执行器**重放（含就绪重试 100/300ms）；⑥ 成功支 **additive** `elapsedMs`，返回新增 `enabled`/`disabled`（`applied = enabled+disabled`）。fake 基准（2ms/5ms 模型）：142 skills 关闭 284ms→`elapsedMs 3ms`（skills 峰值 142）、142 skills+6 MCP 314ms→`elapsedMs 12ms`（MCP 峰值 4）。风险见 §7.7/U11（真实收益取决于 `skills.register` 成本与 effect 合并，必要时加 skills 批量 shadow API）。同步更新 §1.1、§1.2、§5.2、§7.2/§7.4/§7.5/§7.6（新增 §7.7）、§8.2/§8.3/§8.5、§9.5、§10.2、§13、§14；rank 契约不变 |
 | v1.3 | 2026-10-24 | **空 plan = 关闭全部可应用能力**（task-52）：`jev.apply` 的 `plan` 允许空数组 `[]`（仅拒绝非数组 / >500）；空 plan = 目标集合为空 ⇒ 当前会话全部**可应用**能力 `desired=false`（关闭），不可应用不动；返回 `enabled=0 / disabled=N / applied=N`；冷会话入队 `ops` 全 `desired=false`；前端 0 选中时按钮为「应用（关闭全部）」且可点，toast 分「只关闭 / 只启用 / 都变化」三类。同步更新 §1.1、§5.2、§7.4、§7.6、§8.2、§9.5、§10.2（H14d/H14e/H18b）；两阶段批量/回滚/rank 契约不变 |
 
+---
+
+## 15. 能力 × 工作区 Jev 排除（v1.20 · 设置侧契约）
+
+> 本节只定义**设置侧**：字段落库、读写 API 与消费方式。Jev 侧的候选过滤在
+> **dsh-commander**（本仓库 `src/jev/**` 不实现、也不在本期改动）。
+> 本节是给 dsh-commander 的 Jev 消费契约；实现方未接入前，标记只存储、不生效。
+
+### 15.1 字段与语义
+
+| 项 | 值 |
+|---|---|
+| 字段 | `visibility.<domain>.<key>.workspaces[<workspace path>].jevExcluded` |
+| 类型 | `boolean`，**可选**；缺省 / 旧数据 = `false` |
+| 语义 | `true` = 该能力在该工作区**不参与 Jev 判断**（不作为 Jev 的候选 / 判断依据）；`false` / 缺省 = 参与 |
+| 粒度 | **能力 × 工作区**：每个能力在每个工作区各有一份；不是按工作区整体、也不是按能力全局 |
+| 独立性 | 与同条目的 `visible` / `defaultEnabled` **相互独立**：不可见能力本来也不会进 Jev 候选，但标记原样保留（恢复可见后继续生效） |
+| 文件 | `<dshHome>/dsh-capability-settings/capability-global-overrides.json`，`version: 2`（**不升版本**：加性可选字段） |
+| 目录/文件权限 | 目录 `0700` / 文件 `0600`；原子写 + 文件锁（沿用既有实现） |
+
+磁盘形状：
+
+```jsonc
+{
+  "version": 2,
+  "skills": ["pdf"],                       // 既有：全局默认关闭兜底
+  "mcp": [],
+  "tools": [],
+  "visibility": {
+    "skills": {
+      "pdf": {
+        "mode": "all",
+        "workspaces": {
+          "/abs/projA": { "visible": true, "defaultEnabled": false, "jevExcluded": true },
+          "/abs/projB": { "visible": true }
+          // 无 jevExcluded = 参与 Jev
+        }
+      }
+    },
+    "mcp": {}, "tools": {}
+  }
+}
+```
+
+- 三域 `skills` / `mcp` / `tools` 同构；`key` 分别为技能名 / MCP serverName /
+  Tools 单元 id（与可见性完全一致）。
+- `workspaces` 的 key = **工作区 path 原样**（不归一化 projectRoot）。
+- 工作区匹配口径（与可见性一致）：`projectRoot 精确 → cwd 精确 → 是 cwd 前缀的
+  最长 key`；没有匹配 = 参与。
+- **老数据迁移**：v1 文件（无 `visibility`）与 v2 文件（无 `jevExcluded`）读取时
+  一律按「参与」；首次关闭某条时只在对应条目落下 `true`，`false` 会删除字段
+  （文件最小化）。不认识的版本仍整份拒绝（沿用既有规则）。
+
+### 15.2 读 API（给 dsh-commander）
+
+四种读法任选其一，语义完全一致：
+
+1. **宿主服务（同进程推荐）**：
+   ```ts
+   const overrides = ctx.get("capabilityPanel")?.overrides;
+   const excluded = await overrides.isJevExcluded(domain, key, cwd); // boolean
+   ```
+   `domain` = `"skills" | "mcp" | "tools"`；`cwd` 缺省 = 全局视图 ⇒ 恒 `false`。
+2. **RPC（跨插件 / 浏览器侧）**：endpoint `overrides.jevExcluded`
+   ```jsonc
+   // 请求
+   { "domain": "skills", "key": "pdf", "cwd": "/abs/projA" }
+   // 响应（传输层信封恒 {ok:true}，业务结果在 value 内）
+   { "ok": true, "value": { "ok": true, "excluded": true } }
+   ```
+   失败：`{ "ok": true, "value": { "ok": false, "errors": ["..."] } }`。
+3. **全量 state（面板 / 诊断）**：RPC `overrides.globalGet` 的 `visibility` 字段
+   原样包含 `jevExcluded`；客户端适配器已投影到
+   `ClientWorkspaceVisibility.jevExcluded`。
+4. **直接读文件**：按 §15.1 的路径读 JSON（消费方需自己处理文件缺失 / 权限 /
+   并发读；写路径必须走本插件 API，不要直接写文件）。
+
+消费建议（dsh-commander 的 Jev 枚举）：
+
+```ts
+for (const capability of enumerateCapabilities({ cwd, sessionId })) {
+  if (capability.jevExcluded) continue; // 已在枚举阶段排除
+  candidates.push(capability);
+}
+// 或逐条：await overrides.isJevExcluded(capability.domain, capability.key, cwd)
+```
+
+注意：**不要**把 `jevExcluded` 当作「不可见」或「默认关闭」使用——
+`visible:false` 会让能力在工作区列表 / 首屏 / 运行时全部消失，而 `jevExcluded:true`
+只影响 Jev 的候选/判断；两者的组合语义是：
+
+```
+可被 Jev 判断 = visible(ws, cap) && !jevExcluded(ws, cap) && ...
+```
+
+### 15.3 写 API（本插件设置页 / 外部工具）
+
+RPC `overrides.setJevExcluded`（**单条即时保存**）：
+
+```jsonc
+// 请求
+{ "domain": "skills", "key": "pdf", "workspace": "/abs/projA", "excluded": true }
+// 响应
+{ "ok": true, "value": { "ok": true } }
+```
+
+- `excluded` 必须是**布尔**；字符串 / 数字 / null / 缺失一律拒绝且不写盘。
+- `workspace` 必须是非空字符串（trim 后）；未知域 / 空 key / key 超 256 字符拒绝。
+- 只改该工作区的 `jevExcluded`；同条目的 `visible` / `defaultEnabled` 原样保留。
+- `excluded:false` 删除字段（缺省「参与」）；条目变空时按既有最小化规则删除。
+- 宿主注入的 skills / mcp 条目拒绝（与 `setVisibility` 同口径）；Tools 域允许
+  （v28 起人类可配）。
+- 读-改-写整段在全局文件锁内；无实际变化时不写盘。
+
+### 15.4 明确不做（本期边界）
+
+- **Jev 侧过滤不实现**：本仓库不改 `src/jev/**`，也不改 dsh-commander；标记先落库，
+  由 dsh-commander 后续接入。
+- **不做按工作区整体开关**（「这个工作区对所有能力都不参与 Jev」）。
+- **不做按能力全局开关**（「这个能力在所有工作区都不参与 Jev」）；只做能力 × 工作区。
+- 不改 `visible` / `defaultEnabled` 的既有优先级，不引入新的覆盖层。

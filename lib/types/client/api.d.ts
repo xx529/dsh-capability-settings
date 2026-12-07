@@ -16,12 +16,17 @@ import type { McpScope, McpServerEntry } from "../mcp/types.js";
 import type { CapabilityDomain } from "../overrides/types.js";
 /** 可见性模式：全部工作区（可单独隐藏某个）/ 仅勾选的工作区 / 不可见。 */
 export type ClientVisibilityMode = "all" | "selected" | "none";
-/** 一个工作区的可见性与默认开/关（缺省字段 = 继承：可见 / 走兜底默认）。 */
+/** 一个工作区的可见性、默认开/关与 Jev 参与标记（缺省字段 = 继承）。 */
 export interface ClientWorkspaceVisibility {
     /** false = 该工作区不可见（优先级高于 mode=all）。 */
     visible?: boolean;
     /** 该工作区的默认开/关；缺省 = 走兜底（`!全局默认关闭名单(name)`）。 */
     defaultEnabled?: boolean;
+    /**
+     * v1.20：true = 该能力在该工作区**不参与 Jev 判断**；缺省 / 旧数据 = 参与。
+     * 与 `visible` / `defaultEnabled` 独立（不可见时也原样保留）。
+     */
+    jevExcluded?: boolean;
 }
 /** 一个能力（skill / mcp server / tools 单元）的可见性配置。 */
 export interface ClientCapabilityVisibility {
@@ -1054,6 +1059,8 @@ export interface ClientGlobalOverrides {
     /**
      * v21：三域可见性（全部 / 指定工作区 / 不可见 + 每工作区默认开/关）。
      * 旧宿主 / v1 文件缺失 ⇒ 适配器投影为三域全空（全部可见、走兜底默认）。
+     * v1.20：每个工作区条目还可带 `jevExcluded`（true = 该能力在该工作区不参与
+     * Jev 判断；缺省 = 参与）。
      */
     visibility: ClientVisibilitySets;
     /** 文件绝对路径（UI 展示「开关只改这个文件」；旧宿主缺省）。 */
@@ -1130,6 +1137,9 @@ export interface OverridesApi {
      *
      * 写 `capability-global-overrides.json` v2 的 `visibility.<domain>.<key>`；成功后
      * 只写配置：默认/可见性变更**不热应用到已有会话**（新建会话才读取新配置）。
+     *
+     * **整份替换**：`workspaces` 里没带 `jevExcluded` 的条目会被视为「参与 Jev」；
+     * 面板 `buildWorkspaces` 已把已有标记原样带回。
      */
     setVisibility(input: {
         domain: ClientCapabilityDomain;
@@ -1143,6 +1153,22 @@ export interface OverridesApi {
          */
         resolveConflicts?: ClientVisibilityConflictResolution;
     }): Promise<ClientSetVisibilityResult>;
+    /**
+     * v1.20：切换「能力 × 工作区」的 Jev 参与标记（**即时保存**，单条）。
+     *
+     * - `excluded:true` = 该能力在该工作区不参与 Jev 判断；
+     * - `excluded:false` = 参与（删除标记，默认语义）。
+     *
+     * 只改 `visibility.<domain>.<key>.workspaces[workspace].jevExcluded`，同工作区的
+     * `visible` / `defaultEnabled` 原样保留；失败返回 `{ok:false,errors}`（不抛）。
+     */
+    setJevExcluded(input: {
+        domain: ClientCapabilityDomain;
+        key: string;
+        /** 工作区 path（与可见性 `workspaces` 的 key 同源）。 */
+        workspace: string;
+        excluded: boolean;
+    }): Promise<OpResult>;
 }
 /** 评分 / 测试 / 密钥解析失败的分类码（架构 §5.4）。 */
 export type JevErrorCode = "no-config" | "auth" | "rate-limit" | "overloaded" | "timeout" | "context-too-long" | "network" | "bad-request" | "empty-capabilities";

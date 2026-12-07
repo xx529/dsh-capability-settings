@@ -61,6 +61,13 @@ export declare function isRowInvisible(row: {
 }, entry: ClientCapabilityVisibility | undefined, workspaces: VisibilityWorkspace[]): boolean;
 /** 某工作区的默认开/关：显式 defaultEnabled 优先，否则走兜底 `!globalOff`。 */
 export declare function workspaceDefaultOf(entry: ClientCapabilityVisibility | undefined, workspacePath: string, globalOff: boolean): boolean;
+/**
+ * v1.20：某工作区是否标记了「不参与 Jev 判断」。
+ * 缺省 / 旧宿主 / 旧数据 = false（参与）。
+ */
+export declare function workspaceJevExcludedOf(entry: ClientCapabilityVisibility | undefined, workspacePath: string): boolean;
+/** 全局视图行内的 Jev 摘要：显式标记不参与的工作区数（缺省 0）。 */
+export declare function jevExcludedCountOf(entry: ClientCapabilityVisibility | undefined): number;
 /** 全局视图行内的默认摘要（只在可见工作区上统计；不可见时 undefined）。 */
 export declare function defaultSummaryOf(entry: ClientCapabilityVisibility | undefined, workspaces: VisibilityWorkspace[], globalOff: boolean): {
     on: number;
@@ -135,16 +142,18 @@ export declare function VisibilityEditControl({ api, domain, capabilityKey, name
     onSaved: () => void;
 }): ReactNode;
 /**
- * 可见范围编辑弹层（v21.1）：
+ * 可见范围编辑弹层（v21.1；v1.20 加「参与 Jev」列）：
  * - **没有模式分段**：模式在保存时由行状态推导（全可见 ⇒ all；全不可见 ⇒ none；
  *   其余 ⇒ selected）；新工作区语义在说明文案里说清。
- * - 工作区表格：每行 [可见 checkbox] + [默认开/关]；表头的「全选/全不选」「全部
- *   默认开/关」是批量切换按钮（默认列只作用于可见行）。
+ * - 工作区表格：每行 [可见 checkbox] + [默认开/关] + [参与 Jev switch]；表头的
+ *   「全选/全不选」「全部默认开/关」是批量切换按钮（默认列只作用于可见行）。
+ * - **Jev 开关即时保存**：每次切换单独调 `overrides.setJevExcluded`，失败在弹层内
+ *   可见报错；其余列仍走「保存」按钮（dirty 判定不含 Jev）。
  * - 固定 footer + dirty 态（无改动时保存置灰且不发 RPC）。
  * - 冲突决策：保存返回 `code:"visibility-conflicts"` 时弹二级确认框
  *   （取消 / 保留工作区配置 keep / 清除工作区的开启配置 clear 后重试）。
  */
-export declare function VisibilityModal({ api, domain, capabilityKey, name, entry, workspaces, globalOff, onClose, onSaved, }: {
+export declare function VisibilityModal({ api, domain, capabilityKey, name, entry, workspaces, globalOff, onClose, onSaved, onPersisted, }: {
     api: CapabilityPanelApi;
     domain: ClientCapabilityDomain;
     capabilityKey: string;
@@ -154,4 +163,9 @@ export declare function VisibilityModal({ api, domain, capabilityKey, name, entr
     globalOff: boolean;
     onClose: () => void;
     onSaved: () => void;
+    /**
+     * v1.20：Jev 开关即时保存成功后的刷新回调（**不关闭弹层**）。
+     * 包装层把 `onSaved` 传进来；批量保存仍用 `onSaved`（关闭 + 刷新）。
+     */
+    onPersisted?: () => void;
 }): import("react").JSX.Element;

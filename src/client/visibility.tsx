@@ -155,6 +155,23 @@ export function workspaceDefaultOf(
   return typeof explicit === "boolean" ? explicit : !globalOff;
 }
 
+/**
+ * v1.20：某工作区是否标记了「不参与 Jev 判断」。
+ * 缺省 / 旧宿主 / 旧数据 = false（参与）。
+ */
+export function workspaceJevExcludedOf(
+  entry: ClientCapabilityVisibility | undefined,
+  workspacePath: string,
+): boolean {
+  return entry?.workspaces?.[workspacePath]?.jevExcluded === true;
+}
+
+/** 全局视图行内的 Jev 摘要：显式标记不参与的工作区数（缺省 0）。 */
+export function jevExcludedCountOf(entry: ClientCapabilityVisibility | undefined): number {
+  if (entry === undefined) return 0;
+  return Object.values(entry.workspaces ?? {}).filter((workspace) => workspace.jevExcluded === true).length;
+}
+
 /** 全局视图行内的默认摘要（只在可见工作区上统计；不可见时 undefined）。 */
 export function defaultSummaryOf(
   entry: ClientCapabilityVisibility | undefined,
@@ -180,10 +197,16 @@ export function visibilitySummaryText(
   globalOff: boolean,
 ): string {
   const mode = visibilityModeOf(entry);
-  if (mode === "none") return "可见范围：不可见（所有工作区与对话首屏都不出现）";
+  const jevCount = jevExcludedCountOf(entry);
+  const jevText = jevCount > 0 ? ` · Jev：${jevCount} 个工作区不参与` : "";
+  if (mode === "none") return `可见范围：不可见（所有工作区与对话首屏都不出现）${jevText}`;
   const scopeText = mode === "selected" ? `指定 ${visibleWorkspaceCountOf(entry, workspaces)} 个工作区` : "全部工作区";
   const summary = defaultSummaryOf(entry, workspaces, globalOff);
-  return summary === undefined ? `可见范围：${scopeText}` : `可见范围：${scopeText} · 默认：${summary.on} 开 / ${summary.off} 关`;
+  const base =
+    summary === undefined
+      ? `可见范围：${scopeText}`
+      : `可见范围：${scopeText} · 默认：${summary.on} 开 / ${summary.off} 关`;
+  return `${base}${jevText}`;
 }
 
 /** 工作区视图的「跟随全局默认 / 已覆盖」状态。 */
@@ -343,6 +366,7 @@ export function VisibilityDetailFields({
               setOpen(false);
               onSaved();
             }}
+            onPersisted={onSaved}
           />
         )}
       </dd>
@@ -401,6 +425,7 @@ export function VisibilityEditControl({
             setOpen(false);
             onSaved();
           }}
+          onPersisted={onSaved}
         />
       )}
     </>
@@ -431,11 +456,27 @@ function initEditState(
 }
 
 /**
- * 可见范围编辑弹层（v21.1）：
+ * v1.20：初始化每个工作区的 Jev 参与状态（缺省 / 旧数据 = 参与）。
+ * 与 `edit`（可见性/默认，批量保存）分开：Jev 切换是**即时保存**的独立状态，
+ * 不受「保存」按钮的 dirty 判定影响。
+ */
+function initJevState(
+  entry: ClientCapabilityVisibility | undefined,
+  workspaces: VisibilityWorkspace[],
+): Record<string, boolean> {
+  const state: Record<string, boolean> = {};
+  for (const workspace of workspaces) state[workspace.path] = workspaceJevExcludedOf(entry, workspace.path);
+  return state;
+}
+
+/**
+ * 可见范围编辑弹层（v21.1；v1.20 加「参与 Jev」列）：
  * - **没有模式分段**：模式在保存时由行状态推导（全可见 ⇒ all；全不可见 ⇒ none；
  *   其余 ⇒ selected）；新工作区语义在说明文案里说清。
- * - 工作区表格：每行 [可见 checkbox] + [默认开/关]；表头的「全选/全不选」「全部
- *   默认开/关」是批量切换按钮（默认列只作用于可见行）。
+ * - 工作区表格：每行 [可见 checkbox] + [默认开/关] + [参与 Jev switch]；表头的
+ *   「全选/全不选」「全部默认开/关」是批量切换按钮（默认列只作用于可见行）。
+ * - **Jev 开关即时保存**：每次切换单独调 `overrides.setJevExcluded`，失败在弹层内
+ *   可见报错；其余列仍走「保存」按钮（dirty 判定不含 Jev）。
  * - 固定 footer + dirty 态（无改动时保存置灰且不发 RPC）。
  * - 冲突决策：保存返回 `code:"visibility-conflicts"` 时弹二级确认框
  *   （取消 / 保留工作区配置 keep / 清除工作区的开启配置 clear 后重试）。
@@ -450,6 +491,7 @@ export function VisibilityModal({
   globalOff,
   onClose,
   onSaved,
+  onPersisted,
 }: {
   api: CapabilityPanelApi;
   domain: ClientCapabilityDomain;
@@ -460,18 +502,32 @@ export function VisibilityModal({
   globalOff: boolean;
   onClose: () => void;
   onSaved: () => void;
+  /**
+   * v1.20：Jev 开关即时保存成功后的刷新回调（**不关闭弹层**）。
+   * 包装层把 `onSaved` 传进来；批量保存仍用 `onSaved`（关闭 + 刷新）。
+   */
+  onPersisted?: () => void;
 }) {
   const [edit, setEdit] = useState<Record<string, WorkspaceEditState>>(() => initEditState(entry, workspaces));
   /** 打开时的初始快照（用于 dirty 判定；弹层生命周期内不变）。 */
   const [initial] = useState(() => initEditState(entry, workspaces));
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | undefined>(undefined);
+  /** v1.20：每个工作区的 Jev 参与状态（true = 不参与）；即时保存、独立于 dirty。 */
+  const [jevExcluded, setJevExcluded] = useState<Record<string, boolean>>(() => initJevState(entry, workspaces));
+  /** 正在保存 Jev 的工作区（行内禁用 + 文案「保存中…」）。 */
+  const [jevSaving, setJevSaving] = useState<Record<string, boolean>>({});
+  /** Jev 即时保存失败的可见反馈（不关闭弹层）。 */
+  const [jevError, setJevError] = useState<string | undefined>(undefined);
   /** 冲突二级确认框的数据（非空 = 打开）；`conflictError` 是二级框内的错误位。 */
   const [conflict, setConflict] = useState<ClientVisibilityConflict[] | undefined>(undefined);
   const [conflictError, setConflictError] = useState<string | undefined>(undefined);
 
   const visibleOf = (path: string): boolean => edit[path]?.visible === true;
   const defaultOnOf = (path: string): boolean => edit[path]?.defaultEnabled ?? !globalOff;
+  const jevExcludedOf = (path: string): boolean => jevExcluded[path] === true;
+  /** 有 Jev 单条写入在飞：暂停批量保存，避免「整份 workspaces」覆盖刚写的标记。 */
+  const anyJevSaving = Object.keys(jevSaving).length > 0;
   const visibleWorkspaces = workspaces.filter((workspace) => visibleOf(workspace.path));
   const allRowsVisible = workspaces.length > 0 && visibleWorkspaces.length === workspaces.length;
   const noRowsVisible = visibleWorkspaces.length === 0;
@@ -533,29 +589,71 @@ export function VisibilityModal({
   };
 
   /**
+   * v1.20：即时保存某工作区的「参与 Jev」开关（单条 RPC）。
+   *
+   * 成功后才更新本地状态（失败保持原值，行内 switch 弹回），失败文案带工作区名；
+   * 保存期间该行禁用，避免同一行并发写。成功回调 `onPersisted` 只刷新面板数据，
+   * **不关闭弹层**。
+   */
+  const saveJevExclusion = async (workspace: VisibilityWorkspace, excluded: boolean) => {
+    const path = workspace.path;
+    if (saving || jevSaving[path] === true) return;
+    setJevError(undefined);
+    setJevSaving((current) => ({ ...current, [path]: true }));
+    const label = visibilityWorkspaceTitle(workspace);
+    try {
+      const result = await api.overrides.setJevExcluded({
+        domain,
+        key: capabilityKey,
+        workspace: path,
+        excluded,
+      });
+      if (!result.ok) {
+        setJevError(`「${label}」的 Jev 设置未保存：${result.errors.join("; ")}`);
+        return;
+      }
+      setJevExcluded((current) => ({ ...current, [path]: excluded }));
+      onPersisted?.();
+    } catch (failure) {
+      setJevError(
+        `「${label}」的 Jev 设置未保存：${failure instanceof Error ? failure.message : String(failure)}`,
+      );
+    } finally {
+      setJevSaving((current) => {
+        const copy = { ...current };
+        delete copy[path];
+        return copy;
+      });
+    }
+  };
+
+  /**
    * 提交载荷：**完整映射**（每个已知工作区都显式一行）：
    * - `visible` 恒写；不可见行 `visible:false`（不带 defaultEnabled）；
-   * - `defaultEnabled` 只在「可见且用户显式设置过」时写。
+   * - `defaultEnabled` 只在「可见且用户显式设置过」时写；
+   * - `jevExcluded` 只在 true 时写（false = 缺省「参与」，同时保持旧测试/旧读端
+   *   的载荷形状不变）。**必须原样带回**，否则整份替换会清掉即时保存的标记。
    */
   const buildWorkspaces = (): Record<string, ClientWorkspaceVisibility> => {
     const payload: Record<string, ClientWorkspaceVisibility> = {};
     for (const workspace of workspaces) {
+      const jev = jevExcludedOf(workspace.path) ? { jevExcluded: true } : {};
       const item = edit[workspace.path];
       if (item === undefined) {
-        payload[workspace.path] = { visible: false };
+        payload[workspace.path] = { visible: false, ...jev };
         continue;
       }
       const visible = item.visible;
       const explicitDefault =
         visible && typeof item.defaultEnabled === "boolean" ? { defaultEnabled: item.defaultEnabled } : {};
-      payload[workspace.path] = { visible, ...explicitDefault };
+      payload[workspace.path] = { visible, ...explicitDefault, ...jev };
     }
     return payload;
   };
 
   /** 一次保存请求；`resolveConflicts` 用于冲突确认后的重试。 */
   const requestSave = async (resolveConflicts?: "keep" | "clear") => {
-    if (saving || (!dirty && resolveConflicts === undefined)) return;
+    if (saving || anyJevSaving || (!dirty && resolveConflicts === undefined)) return;
     setSaving(true);
     const isRetry = resolveConflicts !== undefined;
     if (isRetry) setConflictError(undefined);
@@ -609,13 +707,27 @@ export function VisibilityModal({
   return (
     <>
       <Modal
-        title={`可见范围 · ${name}`}
+        title={`可见范围与 Jev · ${name}`}
+        wide
         onClose={onClose}
         header={
           <>
             <div className="skp-vis-modal-note">{headerNote}</div>
+            <div className="skp-vis-jev-note">
+              「参与 Jev」按能力 × 工作区设置，默认参与；关掉 = 该工作区里这个能力不参与 Jev
+              判断（切换即时保存，不随「保存」按钮提交）。
+            </div>
             <div className="skp-vis-tip">{VISIBILITY_EFFECT_NOTE}</div>
-            {error !== undefined && <div className="skp-error">{error}</div>}
+            {error !== undefined && (
+              <div className="skp-error" role="alert">
+                {error}
+              </div>
+            )}
+            {jevError !== undefined && (
+              <div className="skp-error" role="alert">
+                {jevError}
+              </div>
+            )}
           </>
         }
         footer={
@@ -625,9 +737,9 @@ export function VisibilityModal({
             </button>
             <button
               type="button"
-              className={dirty && !saving ? "skp-btn skp-btn-primary" : "skp-btn"}
-              disabled={saving || !dirty}
-              title={dirty ? "保存可见范围与每工作区默认" : "没有改动"}
+              className={dirty && !saving && !anyJevSaving ? "skp-btn skp-btn-primary" : "skp-btn"}
+              disabled={saving || anyJevSaving || !dirty}
+              title={anyJevSaving ? "Jev 设置保存中…" : dirty ? "保存可见范围与每工作区默认" : "没有改动"}
               onClick={() => void requestSave()}
             >
               {saving ? "保存中…" : "保存"}
@@ -638,7 +750,7 @@ export function VisibilityModal({
         {workspaces.length === 0 ? (
           <div className="skp-note">还没有已知工作区；新建工作区后再来配置。</div>
         ) : (
-          <div className="skp-vis-table" role="table" aria-label="各工作区可见性与默认">
+          <div className="skp-vis-table" role="table" aria-label="各工作区可见性、默认与 Jev 参与">
             <div className="skp-vis-table-head" role="row">
               <span role="columnheader">工作区</span>
               <span role="columnheader" className="skp-vis-col-head">
@@ -671,14 +783,20 @@ export function VisibilityModal({
                   {allVisibleDefaultsOn ? "全部默认关" : "全部默认开"}
                 </button>
               </span>
+              <span role="columnheader" className="skp-vis-col-head" title="关掉 = 该工作区里这个能力不参与 Jev 判断（即时保存）">
+                <span>参与 Jev</span>
+              </span>
             </div>
             {workspaces.map((workspace) => {
               const visible = visibleOf(workspace.path);
               const defaultOn = defaultOnOf(workspace.path);
+              const jevOff = jevExcludedOf(workspace.path);
+              const jevPending = jevSaving[workspace.path] === true;
+              const title = visibilityWorkspaceTitle(workspace);
               return (
                 <div key={workspace.path} className="skp-vis-table-row" role="row" title={workspace.path}>
                   <span className="skp-vis-ws-name" role="cell">
-                    {visibilityWorkspaceTitle(workspace)}
+                    {title}
                   </span>
                   <span role="cell">
                     <label className="skp-vis-check">
@@ -686,7 +804,7 @@ export function VisibilityModal({
                         type="checkbox"
                         checked={visible}
                         disabled={saving}
-                        aria-label={`${visibilityWorkspaceTitle(workspace)} 可见`}
+                        aria-label={`${title} 可见`}
                         onChange={(event) => setWorkspaceVisible(workspace.path, event.target.checked)}
                       />
                       <span>可见</span>
@@ -699,10 +817,33 @@ export function VisibilityModal({
                         <input
                           type="checkbox"
                           role="switch"
-                          aria-label={`${visibilityWorkspaceTitle(workspace)} 默认开启`}
+                          aria-label={`${title} 默认开启`}
                           checked={defaultOn}
                           disabled={saving || !visible}
                           onChange={(event) => setWorkspaceDefault(workspace.path, event.target.checked)}
+                        />
+                        <span className="skp-switch-track" />
+                      </span>
+                    </label>
+                  </span>
+                  <span role="cell">
+                    <label
+                      className="skp-row-toggle skp-vis-jev-toggle"
+                      title={
+                        jevOff
+                          ? "该工作区里这个能力不参与 Jev 判断；打开恢复参与（即时保存）"
+                          : "该工作区里这个能力参与 Jev 判断；关掉则不作为 Jev 候选/依据（即时保存）"
+                      }
+                    >
+                      <span className="skp-row-default-label">{jevPending ? "保存中…" : jevOff ? "不参与" : "参与"}</span>
+                      <span className="skp-switch">
+                        <input
+                          type="checkbox"
+                          role="switch"
+                          aria-label={`${title} 参与 Jev 判断`}
+                          checked={!jevOff}
+                          disabled={saving || jevPending}
+                          onChange={(event) => void saveJevExclusion(workspace, !event.target.checked)}
                         />
                         <span className="skp-switch-track" />
                       </span>

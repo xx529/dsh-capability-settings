@@ -52,6 +52,7 @@
     "bundle": "tsdown",
     "watch": "tsc -p tsconfig.json --watch",
     "typecheck": "tsc --noEmit",
+    "test": "pnpm run build && node --test tests/*.test.mjs",
     "push:install": "bash scripts/push-and-reinstall.sh"
   },
   "peerDependencies": {

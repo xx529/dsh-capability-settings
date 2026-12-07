@@ -884,6 +884,14 @@ export function createPanelApi(deps: AdapterDeps): CapabilityPanelApi {
         // 会透传其余字段，这里原样返回给弹层做二级确认。
         return unwrap(await rpc("overrides.setVisibility", input)) as ClientSetVisibilityResult;
       },
+
+      /**
+       * v1.20：即时切换「能力 × 工作区」的 Jev 参与标记（单条）。
+       * 业务失败原样返回 `{ok:false,errors}`（不抛），弹层内联展示。
+       */
+      async setJevExcluded(input) {
+        return unwrap(await rpc("overrides.setJevExcluded", input)) as { ok: true } | { ok: false; errors: string[] };
+      },
     },
 
     jev: {
@@ -1399,8 +1407,15 @@ function toVisibilitySets(value: unknown): ClientVisibilitySets {
           const projected: ClientWorkspaceVisibility = {
             ...(typeof visibility.visible === "boolean" ? { visible: visibility.visible } : {}),
             ...(typeof visibility.defaultEnabled === "boolean" ? { defaultEnabled: visibility.defaultEnabled } : {}),
+            ...(typeof visibility.jevExcluded === "boolean" ? { jevExcluded: visibility.jevExcluded } : {}),
           };
-          if (projected.visible !== undefined || projected.defaultEnabled !== undefined) workspaces[path] = projected;
+          if (
+            projected.visible !== undefined ||
+            projected.defaultEnabled !== undefined ||
+            projected.jevExcluded !== undefined
+          ) {
+            workspaces[path] = projected;
+          }
         }
       }
       result[key] = { mode, workspaces };

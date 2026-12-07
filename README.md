@@ -70,7 +70,7 @@ Skills / MCP / Tools（Tools 以插件为单元），一次请求批量打 0–1
 
 | 配置 | 写入目标 | 读取兼容（旧位置） |
 |---|---|---|
-| **能力全局默认 / 可见性**（v20.1 B2 Skills、v20.2 MCP、v21 扩到 Tools 与按工作区可见性） | `<dshHome>/dsh-capability-settings/capability-global-overrides.json`（v2：`{"version":2,"skills":[…],"mcp":[…],"tools":[…],"visibility":{"skills|mcp|tools":{"<name>":{"mode":"all|selected|none","workspaces":{"<workspace path>":{"visible":true,"defaultEnabled":false}}}}}}`；空名单/空 visibility 不落字段；目录 `700` / 文件 `600`、原子写 + 文件锁；v1 文件读取兼容 = 全部可见；不改技能文件 / 不改注入方配置、不卸载实例） | — |
+| **能力全局默认 / 可见性 / Jev 参与**（v20.1 B2 Skills、v20.2 MCP、v21 扩到 Tools 与按工作区可见性、v1.20 加 `jevExcluded`） | `<dshHome>/dsh-capability-settings/capability-global-overrides.json`（v2：`{"version":2,"skills":[…],"mcp":[…],"tools":[…],"visibility":{"skills|mcp|tools":{"<name>":{"mode":"all|selected|none","workspaces":{"<workspace path>":{"visible":true,"defaultEnabled":false,"jevExcluded":false}}}}}}`；`jevExcluded:true` = 该能力在该工作区不参与 Jev 判断，缺省/旧数据 = 参与；空名单/空 visibility 不落字段；目录 `700` / 文件 `600`、原子写 + 文件锁；v1 文件读取兼容 = 全部可见；不改技能文件 / 不改注入方配置、不卸载实例） | — |
 | 项目级「默认关闭」声明（MCP 面板的「默认」开关 + Skills / Tools 工作区开关；B2 增 `enabledSkills`、v20.2 增 `enabledMcp`、v21 增 `tools`/`enabledTools`） | `<dshHome>/dsh-capability-settings/capability-overrides.json`（一个文件按**工作区目录**分 key：`projects.<工作区>...` / `.skills` / `.tools`（禁用）/ `.enabledSkills` / `.enabledMcp` / `.enabledTools`（重新打开）） | 旧项目内 `.agents/capability-overrides.json`（兼容 `.dsh` → `.claude`）：只读兼容，首次写入时把内容并入统一存储并删除旧文件 |
 | 项目级「全局能力引用」声明（MCP 的「导入到本项目」） | `<工作区>/.agents/capability-imports.json` | — |
 | 会话级能力开关（Skills / MCP / Tools 三域 + 派生继承设置，按 sessionId） | `<dshHome>/dsh-capability-settings/session-capabilities.json`（`version: 1`，记录内 `skills` / `mcp` / `tools` / `deriveMode` / `derivedMode` / `derivedFrom` / `derivedAt` / `derivedDynamic`） | — |
@@ -140,6 +140,14 @@ Skills / MCP / Tools（Tools 以插件为单元），一次请求批量打 0–1
 - **会话**：首屏/「能力」Tab 复用现有 v18/v19 界面，只列可见能力、计数为可见口径；
   不可见能力不出现也不能在会话里打开（宿主返回业务失败），开关仍写
   `session-capabilities.json`。
+- **参与 Jev 判断（v1.20）**：可见范围弹层新增「参与 Jev」列，**能力 × 工作区**
+  各自设置，默认全部参与；关掉 = 该工作区里这个能力不作为 Jev 的候选/判断依据
+  （即时保存，独立于「保存」按钮与可见性/默认开关）。本期只做设置侧：
+  标记落库 + 面板 + 对外 API；Jev 侧过滤由 dsh-commander 后续消费
+  （字段与消费方式见 `docs/architecture/jev-capability-decision.md` §15）。
+
+  ![能力 × 工作区「参与 Jev」——默认全部参与](docs/evidence/v1.20/jev-exclusion-default.png)
+  ![关掉某个工作区后显示「不参与」（即时保存）](docs/evidence/v1.20/jev-exclusion-off.png)
 - **项目自己的条目不做可见性**：`.mcp.json` 原生条目、项目技能、项目引用归项目在
   工作区内管理；全局可见性只约束「全局能力对工作区的暴露」。
 - **生效时机（v1.10.3）**：全局默认 / 每工作区默认 / 可见性改动**只对新建对话生效**；
@@ -148,8 +156,9 @@ Skills / MCP / Tools（Tools 以插件为单元），一次请求批量打 0–1
 - **Skills 详情**：展示 frontmatter 内容——名称 / 描述 / 使用时机（触发规则）/
   模型与用户调用策略 / `metadata`（key-value，嵌套用 JSON）+ 可折叠的原始 YAML。
 - 存储：全局文件升 v2（`tools` 名单 + `visibility{skills,mcp,tools}`：`mode` +
-  每工作区 `visible/defaultEnabled`），旧 v1 读取即「全部可见」；`tools-global.json`
-  继续作为 Tools 兜底默认只读合并，新写入统一进全局文件。
+  每工作区 `visible/defaultEnabled/jevExcluded`），旧 v1 读取即「全部可见」；
+  `jevExcluded` 是加性可选字段（旧 v2 文件缺省 = 参与，无需升版本）；
+  `tools-global.json` 继续作为 Tools 兜底默认只读合并，新写入统一进全局文件。
 - 设计稿：Figma `Capability Panel · 可见性与默认 v21 草案`（page `192:2`），预览
   `docs/figma/preview/v21-01…05-*.png`。
 

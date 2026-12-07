@@ -42,6 +42,11 @@
  * 无工作区（cwd 为 undefined）时不适用任何项目级禁用：`sets()` 返回全空
  * 快照，`toggle()` 直接报错；全局层不受工作区影响。
  *
+ * **v1.20 · 能力 × 工作区 Jev 排除标记**：`visibility.<domain>.<key>.workspaces[ws]`
+ * 上的可选 `jevExcluded`（true = 不参与 Jev，缺省 false = 参与）。读写入口
+ * {@link isJevExcluded} / {@link setJevExcluded}；本插件只负责设置侧，Jev 侧的
+ * 过滤由 dsh-commander 消费同一字段（契约见 `docs/architecture/jev-capability-decision.md`）。
+ *
  * @module dsh-capability-settings/overrides/manager
  */
 
@@ -63,6 +68,7 @@ import {
   emptyVisibilitySets,
   invisibleKeysForWorkspace,
   isGloballyDisabled,
+  jevExcludedIn,
   normalizeMode,
   normalizeWorkspaceVisibility,
   perWorkspaceDefault,
@@ -100,6 +106,9 @@ import type {
   GlobalOverrides,
   GlobalOverridesView,
   GlobalVisibilityInput,
+  JevExclusionInput,
+  JevExclusionResult,
+  JevExclusionView,
   OverridesProjectEntry,
   OverridesSet,
   OverridesView,
@@ -280,6 +289,7 @@ export function createOverridesManager(deps: OverridesManagerDeps = {}) {
       const entry = visibilityEntryOf(global.visibility, domain, key);
       const visible = visibleIn(global.visibility, domain, key, target);
       const globalDefaultEnabled = perWorkspaceDefault(global.visibility, domain, key, target, off);
+      const jevExcluded = jevExcludedIn(global.visibility, domain, key, target);
       const projectDisabled = projectListOf(project, domain, "disabled").includes(key);
       const projectEnabled = projectListOf(project, domain, "enabled").includes(key);
       const projectOverride = projectEnabled ? true : projectDisabled ? false : undefined;
@@ -292,6 +302,7 @@ export function createOverridesManager(deps: OverridesManagerDeps = {}) {
         ...(projectOverride !== undefined ? { projectOverride } : {}),
         workspaceDefaultEnabled,
         effectiveDefaultEnabled: visible && workspaceDefaultEnabled,
+        jevExcluded,
       });
     }
     return out;
@@ -310,6 +321,7 @@ export function createOverridesManager(deps: OverridesManagerDeps = {}) {
       globalDefaultEnabled: true,
       workspaceDefaultEnabled: true,
       effectiveDefaultEnabled: true,
+      jevExcluded: false,
     };
   }
 
@@ -777,6 +789,119 @@ export function createOverridesManager(deps: OverridesManagerDeps = {}) {
   }
 
   /**
+   * 读取某能力在某工作区是否**不参与 Jev 判断**（v1.20；缺省 false = 参与）。
+   *
+   * 纯读：只读全局文件（宽容降级），工作区按「projectRoot 精确 → cwd 精确 →
+   * 最长前缀」匹配（与可见性同一口径）。`cwd` 缺省 = 全局视图 ⇒ 恒 false。
+   *
+   * 宿主内消费方（dsh-commander 的 Jev）可直接调用
+   * `ctx.capabilityPanel.overrides.isJevExcluded(domain, key, cwd)`；跨进程/插件
+   * 也可读 `capability-global-overrides.json` 的同一字段（见契约文档）。
+   */
+  async function isJevExcluded(domain: VisibilityDomain, key: string, cwd?: string): Promise<boolean> {
+    const sets = await visibilitySets();
+    return jevExcludedIn(sets, domain, key, workspaceTargetOf(cwd));
+  }
+
+  /**
+   * RPC `overrides.jevExcluded`：带校验的只读查询（`{domain,key,cwd?}`）。
+   *
+   * 业务失败（非法域 / 空 key / key 过长）走 `{ok:false,errors}`；读取路径本身
+   * 宽容降级（坏全局文件按空可见性 ⇒ 参与）。
+   */
+  async function jevExcluded(input: Record<string, unknown>): Promise<JevExclusionView> {
+    const domain = input.domain;
+    if (domain !== "skills" && domain !== "mcp" && domain !== "tools") {
+      return { ok: false, errors: [`visibility only supports the "skills" / "mcp" / "tools" domains (got "${String(domain)}")`] };
+    }
+    const rawKey = input.key;
+    const key = typeof rawKey === "string" ? rawKey.trim() : "";
+    if (key.length === 0) return { ok: false, errors: ["key must not be empty"] };
+    if (key.length > 256) return { ok: false, errors: [`invalid capability key "${key}": too long (max 256)`] };
+    const cwd = typeof input.cwd === "string" ? input.cwd : undefined;
+    try {
+      return { ok: true, excluded: await isJevExcluded(domain, key, cwd) };
+    } catch (error) {
+      return { ok: false, errors: [errMessage(error)] };
+    }
+  }
+
+  /**
+   * 写「能力 × 工作区」的 Jev 参与标记（v1.20；RPC `overrides.setJevExcluded`）。
+   *
+   * - `excluded:true` ⇒ 写 `visibility.<domain>.<key>.workspaces[<workspace>].jevExcluded = true`；
+   * - `excluded:false` ⇒ 删除该字段（缺省 = 参与）；同一工作区的 `visible` /
+   *   `defaultEnabled` **原样保留**，该工作区/能力条目因此变空时按既有最小化规则删除；
+   * - 非法输入（域 / 空 key / key 过长 / 空 workspace / 非布尔 excluded）一律拒绝，
+   *   不写盘；宿主注入的 skills / mcp 条目与 `setVisibility` 同口径拒绝（tools 豁免）；
+   * - 读-改-写整段按全局文件串行化；无实际变化时不写盘（避免创建空文件）。
+   */
+  async function setJevExcluded(input: JevExclusionInput | Record<string, unknown>): Promise<JevExclusionResult> {
+    const domain = (input as { domain?: unknown }).domain;
+    if (domain !== "skills" && domain !== "mcp" && domain !== "tools") {
+      return { ok: false, errors: [`visibility only supports the "skills" / "mcp" / "tools" domains (got "${String(domain)}")`] };
+    }
+    const rawKey = (input as { key?: unknown }).key;
+    const key = typeof rawKey === "string" ? rawKey.trim() : "";
+    if (key.length === 0) return { ok: false, errors: ["key must not be empty"] };
+    if (key.length > 256) return { ok: false, errors: [`invalid capability key "${key}": too long (max 256)`] };
+    // 与 setVisibility 同口径：宿主注入的 skills / mcp 是运行基线，不允许配置；
+    // Tools（v28）由人类配置可见范围，允许写。
+    if (domain !== "tools" && (await isHostKey(domain, key))) {
+      return { ok: false, errors: [HOST_INJECTED_REASON] };
+    }
+    const rawWorkspace = (input as { workspace?: unknown }).workspace;
+    if (typeof rawWorkspace !== "string") {
+      return { ok: false, errors: ['"workspace" must be a string (workspace path)'] };
+    }
+    const workspace = rawWorkspace.trim();
+    if (workspace.length === 0) return { ok: false, errors: ["workspace must not be empty"] };
+    if (workspace.length > 4096) {
+      return { ok: false, errors: [`invalid workspace path: too long (max 4096)`] };
+    }
+    const excluded = (input as { excluded?: unknown }).excluded;
+    if (typeof excluded !== "boolean") {
+      return { ok: false, errors: ['"excluded" must be a boolean'] };
+    }
+
+    const file = globalOverridesFile(deps.dshHome);
+    try {
+      return await withFileLock(file, async () => {
+        const current = await readGlobalOverrides(file);
+        const entry = visibilityEntryOf(current.visibility, domain, key);
+        const workspaces: Record<string, WorkspaceVisibility> = { ...(entry?.workspaces ?? {}) };
+        const existing = workspaces[workspace];
+        const nextWorkspace: WorkspaceVisibility = { ...(existing ?? {}) };
+        if (excluded) {
+          if (nextWorkspace.jevExcluded === true) return { ok: true };
+          nextWorkspace.jevExcluded = true;
+        } else {
+          if (nextWorkspace.jevExcluded === undefined) return { ok: true };
+          delete nextWorkspace.jevExcluded;
+        }
+        if (Object.keys(nextWorkspace).length === 0) delete workspaces[workspace];
+        else workspaces[workspace] = nextWorkspace;
+
+        const nextEntry: CapabilityVisibility = {
+          mode: entry?.mode ?? "all",
+          workspaces,
+        };
+        const visibility: VisibilitySets = {
+          skills: { ...current.visibility.skills },
+          mcp: { ...current.visibility.mcp },
+          tools: { ...current.visibility.tools },
+        };
+        if (nextEntry.mode === "all" && Object.keys(workspaces).length === 0) delete visibility[domain][key];
+        else visibility[domain][key] = nextEntry;
+        await writeGlobalOverrides(file, { ...current, visibility });
+        return { ok: true };
+      });
+    } catch (error) {
+      return { ok: false, errors: [errMessage(error)] };
+    }
+  }
+
+  /**
    * 查询某次可见性变更会引发的冲突（v21.1，RPC `overrides.visibilityConflicts`）。
    *
    * 入参 `{domain, key, mode?, workspaces}`：`mode` 缺省按 `all`（确认框打开前用
@@ -980,6 +1105,9 @@ export function createOverridesManager(deps: OverridesManagerDeps = {}) {
     globalToggleMany,
     setVisibility,
     visibilityConflicts,
+    isJevExcluded,
+    jevExcluded,
+    setJevExcluded,
     visibilitySets,
     visibilityKeys,
     invisibleKeys,

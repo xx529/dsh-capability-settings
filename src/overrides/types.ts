@@ -12,7 +12,7 @@
  *   "mcp": ["figma"],
  *   "tools": ["dsh-foo"],
  *   "visibility": {
- *     "skills": { "pdf": { "mode": "all", "workspaces": { "/abs/projA": { "visible": true, "defaultEnabled": false } } } },
+ *     "skills": { "pdf": { "mode": "all", "workspaces": { "/abs/projA": { "visible": true, "defaultEnabled": false, "jevExcluded": false } } } },
  *     "mcp": {}, "tools": {}
  *   }
  * }
@@ -218,7 +218,10 @@ export interface GlobalOverrideToggleInput {
  *
  * `workspaces` 是**完整映射**（面板整份提交，整份替换；避免增量合并歧义）：
  * key = 工作区 path（原样，不做 projectRoot 归一化；运行时按「projectRoot 精确
- * → path 精确 → cwd 最长前缀」匹配），value = `{visible?, defaultEnabled?}`。
+ * → path 精确 → cwd 最长前缀」匹配），value = `{visible?, defaultEnabled?, jevExcluded?}`。
+ *
+ * **整份替换的注意点**：调用方若只想改可见性/默认，必须把已有的 `jevExcluded`
+ * 原样带回；否则该标记会被本次写入清除（面板 `buildWorkspaces` 已保留）。
  */
 export interface GlobalVisibilityInput {
   /** 可见性域。 */
@@ -227,7 +230,7 @@ export interface GlobalVisibilityInput {
   key: string;
   /** 可见范围模式。 */
   mode: VisibilityMode;
-  /** 工作区 path → 该工作区配置（完整映射）。 */
+  /** 工作区 path → 该工作区配置（完整映射；带 `jevExcluded` 时一并写入）。 */
   workspaces: Record<string, WorkspaceVisibility>;
   /**
    * 冲突处理策略（v21.1）：
@@ -271,6 +274,42 @@ export type VisibilitySetResult =
     };
 
 /**
+ * `overrides.setJevExcluded` 的入参（v1.20）：切换**能力 × 工作区**的
+ * 「不参与 Jev 判断」标记。
+ *
+ * 字段与磁盘一一对应：`visibility.<domain>.<key>.workspaces[<workspace>].jevExcluded`。
+ * `excluded:false` 等价于删除该字段（默认参与），不会动 `visible` /
+ * `defaultEnabled`；`excluded:true` 会保留同一工作区已有的其它字段。
+ */
+export interface JevExclusionInput {
+  /** 能力域（与可见性同一套 key 口径）。 */
+  domain: VisibilityDomain;
+  /** 能力 key（skills = 技能名；mcp = serverName；tools = unit id）。 */
+  key: string;
+  /** 工作区 path（原样，与 `visibility.workspaces` 的 key 同源）。 */
+  workspace: string;
+  /** true = 不参与 Jev；false = 参与（删除标记，缺省语义）。 */
+  excluded: boolean;
+}
+
+/**
+ * `overrides.setJevExcluded` 的业务结果。
+ *
+ * 成功只需 `{ok:true}`；读回用 `overrides.globalGet`（`visibility` 里带
+ * `jevExcluded`）或 `overrides.jevExcluded`。
+ */
+export type JevExclusionResult = { ok: true } | { ok: false; errors: string[] };
+
+/**
+ * `overrides.jevExcluded` 的只读结果（v1.20）：某能力在某工作区是否不参与 Jev。
+ *
+ * 输入缺省 `cwd` 时按全局视图处理（恒 `excluded:false`）。
+ */
+export type JevExclusionView =
+  | { ok: true; excluded: boolean }
+  | { ok: false; errors: string[] };
+
+/**
  * 一个能力在某个工作区的默认态快照（`overrides.capabilityDefaults` 的返回）。
  *
  * 所有列表投影与三处运行时 gate 都从这一处取值，禁止各算一套。
@@ -290,4 +329,11 @@ export interface CapabilityDefaults {
   workspaceDefaultEnabled: boolean;
   /** 最终默认（含可见性门）：`visible && workspaceDefaultEnabled`。 */
   effectiveDefaultEnabled: boolean;
+  /**
+   * v1.20：该能力在当前工作区是否**不参与 Jev 判断**（缺省 false = 参与）。
+   *
+   * 与 `visible` / 默认态独立；全局视图恒 false。只做设置侧投影，运行时的 Jev
+   * 过滤由 dsh-commander 消费同一份文件/API（本插件不实现）。
+   */
+  jevExcluded: boolean;
 }

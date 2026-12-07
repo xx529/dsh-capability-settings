@@ -12,7 +12,8 @@
  *         "mode": "all",                       // all | selected | none（缺省 all）
  *         "workspaces": {                      // key = 工作区 path（原样，不归一化）
  *           "/abs/projA": { "visible": true, "defaultEnabled": false },
- *           "/abs/projB": { "visible": false } // visible:false 优先于 mode=all
+ *           "/abs/projB": { "visible": false, "jevExcluded": true }
+ *           // jevExcluded:true = 该工作区该能力不参与 Jev 判断（缺省 = 参与）
  *         }
  *       }
  *     },
@@ -30,6 +31,9 @@
  *   - **每工作区默认**：`workspaces[ws].defaultEnabled ?? !全局默认关闭名单(name)`
  *     —— 工作区没有单独配置时回落到「兜底全局默认」（skills/mcp 的全局名单、
  *     tools 的 `tools-global.json` ∪ 全局文件 `tools`），保证既有语义不变。
+ *   - **Jev 参与标记**：`workspaces[ws].jevExcluded ?? false`；true = 该能力在该
+ *     工作区不参与 Jev 判断。与可见性/默认开关节独立，**只做设置侧存储**，运行时
+ *     过滤由 dsh-commander 的 Jev 消费（本插件不实现）。
  *   - **工作区覆盖**：项目层 `mcp`/`skills`/`tools`（禁用）+ `enabledMcp`/
  *     `enabledSkills`/`enabledTools`（重新打开）三态，见 `overrides/*`。
  *
@@ -59,12 +63,25 @@ export type VisibilityMode = "all" | "selected" | "none";
 /** 三个可见性域（固定顺序：skills / mcp / tools）。 */
 export const VISIBILITY_DOMAINS: readonly VisibilityDomain[] = ["skills", "mcp", "tools"] as const;
 
-/** 某工作区在一个能力上的可见性配置。 */
+/**
+ * 某工作区在一个能力上的**分配记录**（可见性 + 默认开/关 + Jev 参与标记）。
+ *
+ * 三项都是「能力 × 工作区」粒度；`jevExcluded` 是 v1.20 新增的可选布尔字段，
+ * 与可见性/默认开关**相互独立**：不可见的能力本来也不会进 Jev 候选，但标记
+ * 仍原样保留（恢复可见后继续生效）。
+ */
 export interface WorkspaceVisibility {
   /** false = 该工作区不可见（优先于 `mode=all`）；缺省 = 按 mode。 */
   visible?: boolean;
   /** 该工作区的默认开/关；缺省 = 回落「兜底全局默认」。 */
   defaultEnabled?: boolean;
+  /**
+   * true = 该能力在该工作区**不参与 Jev 判断**（不作为 Jev 的候选/判断依据）。
+   *
+   * 缺省 / 旧数据 = 参与（false）。消费方（dsh-commander 的 Jev）按工作区读取；
+   * 与 `visible` / `defaultEnabled` 独立，关掉可见性不会清除该标记。
+   */
+  jevExcluded?: boolean;
 }
 
 /** 一个能力（技能 / MCP server / Tools 单元）的可见性配置。 */
@@ -121,6 +138,10 @@ export function normalizeWorkspaceVisibility(value: unknown, errors?: string[], 
   if (source.defaultEnabled !== undefined) {
     if (typeof source.defaultEnabled !== "boolean") errors?.push(`invalid visibility ${label}.defaultEnabled: must be a boolean`);
     else out.defaultEnabled = source.defaultEnabled;
+  }
+  if (source.jevExcluded !== undefined) {
+    if (typeof source.jevExcluded !== "boolean") errors?.push(`invalid visibility ${label}.jevExcluded: must be a boolean`);
+    else out.jevExcluded = source.jevExcluded;
   }
   return out;
 }
@@ -279,6 +300,31 @@ export function visibleIn(
   if (mode === "selected") return workspace !== undefined && workspace.visible !== false;
   // mode=all：未列出的工作区可见；列出的按 visible（缺省可见）。
   return workspace === undefined || workspace.visible !== false;
+}
+
+/**
+ * 该能力在某工作区是否**不参与 Jev 判断**（默认 false = 参与）。
+ *
+ * 语义与 `visibleIn` / `perWorkspaceDefault` 解耦：
+ *   - 全局视图（无工作区上下文）恒 false（没有工作区就不存在排除）；
+ *   - 工作区未在 `workspaces` 里显式配置 ⇒ false；
+ *   - `visible:false` 不影响本函数，标记原样保留。
+ *
+ * 消费方：dsh-commander 的 Jev 在枚举候选时按同一 `WorkspaceTarget` 调用本函数
+ * （或等价的文件字段判断）；本插件不实现 Jev 侧过滤。
+ */
+export function jevExcludedIn(
+  sets: VisibilitySets,
+  domain: VisibilityDomain,
+  key: string,
+  target: WorkspaceTarget | undefined,
+): boolean {
+  if (isGlobalTarget(target)) return false;
+  const entry = visibilityEntryOf(sets, domain, key);
+  if (entry === undefined) return false;
+  const matched = workspaceMatchKey(Object.keys(entry.workspaces), target);
+  if (matched === undefined) return false;
+  return entry.workspaces[matched]?.jevExcluded === true;
 }
 
 /** 判断名字是否落在「兜底全局默认关闭」名单里。 */

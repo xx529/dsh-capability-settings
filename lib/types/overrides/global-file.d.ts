@@ -12,19 +12,26 @@
  *   "mcp": ["figma"],
  *   "tools": ["dsh-foo"],
  *   "visibility": {               // 能力 × 工作区可见性；全空时不落盘
- *     "skills": { "pdf": { "mode": "all", "workspaces": { "/abs/projA": { "visible": true, "defaultEnabled": false } } } },
+ *     "skills": { "pdf": { "mode": "all", "workspaces": { "/abs/projA": { "visible": true, "defaultEnabled": false, "jevExcluded": false } } } },
  *     "mcp": {}, "tools": {}
  *   }
  * }
  * ```
+ *
+ * v1.20 起 `workspaces[ws]` 增加可选 `jevExcluded`（true = 该能力在该工作区
+ * **不参与 Jev 判断**，缺省/false = 参与）。它是**加性字段**，不需要升版本：
+ * v1 / v2 老文件缺少该字段时按「参与」读取，首次写入时只在用户实际关闭时落下
+ * `true`（false 删除字段，保持文件最小化）。
  *
  * 语义边界：
  *
  *   - 三份名单 = 「兜底全局默认关闭」；**空数组不落盘字段**（文件最小化为 `{version:2}`）；
  *   - `visibility` = 能力可见性（见 `shared/visibility.ts`）；未配置的能力恒可见且
  *     走兜底默认；`mode=all` + 空 workspaces 的条目被移除（等价缺省）；
+ *     `workspaces[ws].jevExcluded` = 该能力在该工作区不参与 Jev（缺省 false）；
  *   - **版本兼容**：v1 文件按「全部可见 + 现有默认关闭语义不变」读取（缺 `tools` /
  *     `visibility` 时按空）；首次写入升 v2。不认识的版本整份拒绝（不猜测迁移）；
+ *     `jevExcluded` 是加性可选字段，v1/v2 老文件读取即「参与」，无需升版本；
  *   - 不改任何技能文件 / MCP 配置文件 / 注入方配置；
  *   - 写入：原子写 + 父目录按需创建 + **文件 0600**；读-改-写整段的互斥由调用方
  *     （`overrides/manager.ts`）用 `withFileLock` 包住；
