@@ -38,6 +38,7 @@ import type {
   ClientWorkspaceVisibility,
   ClientVisibilityMode,
   CreateSkillInput,
+  AgentTeamStatus,
   DeriveGetResult,
   DerivedInfo,
   DeriveMode,
@@ -774,7 +775,38 @@ export function createPanelApi(deps: AdapterDeps): CapabilityPanelApi {
                 ...(typeof derivedRaw.at === "number" && Number.isFinite(derivedRaw.at) ? { at: derivedRaw.at } : {}),
                 ...(toDynamic(derivedRaw.dynamic) !== undefined ? { dynamic: toDynamic(derivedRaw.dynamic) } : {}),
               };
-        return { mode, ...(derived !== undefined ? { derived } : {}) };
+        const toAgentTeam = (value: unknown): AgentTeamStatus | undefined => {
+          if (value === null || typeof value !== "object" || Array.isArray(value)) return undefined;
+          const source = value as Record<string, unknown>;
+          if (typeof source.supported !== "boolean" || typeof source.enabled !== "boolean") return undefined;
+          const validStatus = new Set([
+            "enabled",
+            "already-enabled",
+            "pending",
+            "skipped",
+            "unavailable",
+            "failed",
+          ]);
+          const lastStatus =
+            typeof source.lastStatus === "string" && validStatus.has(source.lastStatus)
+              ? (source.lastStatus as AgentTeamStatus["lastStatus"])
+              : undefined;
+          const errors = Array.isArray(source.errors)
+            ? source.errors.filter((item): item is string => typeof item === "string")
+            : undefined;
+          return {
+            supported: source.supported,
+            enabled: source.enabled,
+            ...(lastStatus !== undefined ? { lastStatus } : {}),
+            ...(errors !== undefined && errors.length > 0 ? { errors } : {}),
+          };
+        };
+        const agentTeam = toAgentTeam(raw.agentTeam);
+        return {
+          mode,
+          ...(derived !== undefined ? { derived } : {}),
+          ...(agentTeam !== undefined ? { agentTeam } : {}),
+        };
       },
 
       /** 设置当前会话之后创建 child 时的继承模式；业务失败返回 errors。 */

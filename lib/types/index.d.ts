@@ -165,6 +165,7 @@ export type { SessionStateReconciler, SessionStateReconcilerDeps } from "./sessi
 export { createOverridesManager } from "./overrides/manager.js";
 export type { OverrideToggleInput, OverrideOpResult } from "./overrides/manager.js";
 export { createJevManager } from "./jev/manager.js";
+export { createAgentTeamController, mentionsAgentTeam, buildAgentTeamDeriveQuestions, parseAgentTeamDeriveMode, promptTextFromMessages, } from "./jev/agent-team.js";
 export type { JevManager, JevManagerDeps } from "./jev/manager.js";
 export { readJevConfig, setJevConfig, validateJevConfig, resolveJevKey, toJevConfigView, redact, } from "./jev/config-file.js";
 export { jevConfigDir, jevConfigFile } from "./jev/paths.js";

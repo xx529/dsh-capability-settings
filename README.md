@@ -1078,6 +1078,32 @@ skill 文件自己的 frontmatter，由宿主的文件 watcher + 目录重发布
   `setSessionEnabledMany`（一次落盘 + 一次重挂）、Tools 分组写，失败回滚同样批量，
   通常 <1s；实际耗时仍取决于本会话能力数与宿主状态。
 
+**原生 agent-team 维度（v1.21，使用侧无感）**
+
+- **判定输入**：Jev 能力判定额外判断输入是否提到使用 DSH 原生 agent-team（如
+  `agent-team` / `agent team` / `团队协作` / `智能体团队` / `团队模式` / `多 agent 协作`；
+  同句紧邻的明确否定不算）。`dsh-commander` 派发的 rank `draft`（任务标题 + 目标 +
+  `capabilityNeeds`）在 `jev.rank` 识别；派发 `prompt` 不在 draft 里，由插件在
+  `agent/pre-step` 观察根会话用户消息识别。命中即判定为使用；未提到不启用。
+- **自动开启**：`jev.apply` 收尾时若判定选中，自动调用 DSH 公开服务
+  `ctx.agentTeams.setEnabled(rootAgent, true)`（原生 Team 模式按根会话保存在
+  `team/mode` 事件，base bundle 已挂载 agent-team 与任务板工具，**不需要** profile /
+  feature / Plugins 开关）。已开启（`isEnabled=true`）不重复调用；冷会话先排队，
+  `agent/created` 时补启用；只作用于根会话，子会话自动继承，不越权。`setEnabled`
+  失败只记 warn 并在 `jev.apply.agentTeam` / 面板状态里提示，**不阻断能力应用**，
+  后续命中可重试。
+- **派生继承方式自动选择**：命中时由 Jev 在既有三种派生方式（`session` 派生继承会话 /
+  `workspace` 派生继承工作区 / `dynamic` 动态选择）中自动选一种，写入本会话
+  `deriveMode`（rank 命中时在 rank 请求里追加 3 条 `agent_team_derive~*` noul 题；
+  prompt-only 命中时现场问一次，上限 8s；解析失败回退 `session`；prompt-only 下
+  Jev 不可用则不覆盖现有派生方式）。不新增按钮 / 参数 / 选择项。
+- **与面板 / 白名单 / 阈值的关系**：agent-team **不是能力项**——不进入
+  `enumerateCapabilities()` / rank `items` / 三域计数，不参与可见性（白名单）、
+  `jevExcluded`、项目默认关闭与 `decisionThreshold`。面板只在会话能力页显示只读
+  状态标签（已开启「Agent Team 已开启」/ 失败「Agent Team 未开启」），无开关控件；
+  `session.deriveGet` additive 返回 `agentTeam: {supported, enabled, lastStatus?, errors?}`。
+- 调研与实现细节见 `docs/architecture/agent-team-auto.md`。
+
 **输入停顿自动触发（默认关闭）**
 
 - 开启后，仅在 hero 相位、Jev 已配置、无评分 / 应用进行中，且同时满足两个门槛时，
@@ -1309,7 +1335,8 @@ src/
   imports/        项目级「全局能力引用」：.agents/capability-imports.json（MCP）
   jev/            Jev 能力决策：配置读写/校验（config-file）、密钥解析与 RPC（manager）、
                   rank（systemone 请求/容错解析/排序）、apply（会话开关事务 + 冷会话排队，
-                  含 Tools 插件级单元）
+                  含 Tools 插件级单元）、agent-team（原生 agent-team 提及判定 / 自动启用 /
+                  派生方式自动选择）
   client/         React 面板（四域 Tab + 左导航 + 工作区下钻 + 详情 + Tools 两栏页）、
                   目录树/阅读器、工具参数手风琴（tool-schema：参数表 / 原始 JSON）、
                   Jev 模型配置页（jev-panel）、

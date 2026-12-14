@@ -446,6 +446,8 @@ export const SKP_CSS = `
 .skp-dock-tag-bundled{color:var(--dsw-alias-state-warn-primary,#c26a0a);background:color-mix(in srgb,var(--dsw-alias-state-warn-primary,#c26a0a) 14%,transparent);}
 .skp-dock-tag-plugin{color:#a78bfa;background:color-mix(in srgb,#8b5cf6 18%,transparent);}
 .skp-dock-tag-preset{color:var(--dsw-alias-label-tertiary,#8b95a1);background:var(--dsw-alias-interactive-bg-hover,rgba(20,28,40,.05));}
+.skp-dock-tag-agent-team{color:#7c3aed;background:color-mix(in srgb,#8b5cf6 14%,transparent);}
+.skp-dock-tag-agent-team-warn{color:var(--dsw-alias-state-warn-primary,#c26a0a);background:color-mix(in srgb,var(--dsw-alias-state-warn-primary,#c26a0a) 14%,transparent);}
 .skp-dock-tag-host{color:#0891b2;background:color-mix(in srgb,#0891b2 16%,transparent);}
 /* 渠道名要能完整读出：原先 CSS 里写死 max-width:92px，把「DSH 内置（Office）」(105px)
    /「DSH 内置（随包技能目录）」(128px) /「dsh-diff-approval」(107px) 都截成半截。

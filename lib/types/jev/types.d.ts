@@ -112,6 +112,45 @@ export type JevTestResult = {
     code: JevErrorCode;
     errors: string[];
 };
+/** 派生继承方式（与 `session-state.ts` 的 `DeriveMode` 同一组取值）。 */
+export type AgentTeamDeriveMode = "session" | "workspace" | "dynamic";
+/** Jev 判定对「是否使用 DSH 原生 agent-team」的结论（rank 结果 additive 字段）。 */
+export interface JevAgentTeamDecision {
+    /** 是否判定为使用 agent-team（输入文本命中提及）。 */
+    selected: boolean;
+    /** 输入文本是否提及 agent-team（与 selected 同源；保留便于诊断）。 */
+    mentioned: boolean;
+    /** 判定选中的派生/继承方式（仅 selected=true 时给出）。 */
+    deriveMode?: AgentTeamDeriveMode;
+    /** 派生方式的来源：Jev 选择 / 缺省回退（仅 selected=true 时给出）。 */
+    deriveModeSource?: "jev" | "default";
+}
+/** agent-team 自动启用的结果状态。 */
+export type AgentTeamActivationStatus = "enabled" | "already-enabled" | "pending" | "skipped" | "unavailable" | "failed";
+/** apply / 自动启用流程对 agent-team 的处理结果（additive 字段）。 */
+export interface JevAgentTeamActivation {
+    selected: boolean;
+    status: AgentTeamActivationStatus;
+    /** 本次选定的派生继承方式（若有）。 */
+    deriveMode?: AgentTeamDeriveMode;
+    /** 本次是否真的写入了会话派生模式。 */
+    deriveModeApplied?: boolean;
+    /** 状态原因码（诊断）。 */
+    reason?: string;
+    /** 失败/降级细节（脱敏文本）。 */
+    errors?: string[];
+}
+/** `session.deriveGet` 返回的 agent-team 只读状态（面板状态标签用）。 */
+export interface JevAgentTeamStatus {
+    /** 宿主是否提供 `agentTeams` 服务。 */
+    supported: boolean;
+    /** 本会话（根会话）是否已开启 Team 模式。 */
+    enabled: boolean;
+    /** 最近一次自动启用结果状态（仅本进程内有效）。 */
+    lastStatus?: AgentTeamActivationStatus;
+    /** 最近一次失败/降级细节。 */
+    errors?: string[];
+}
 export interface JevRankInput {
     cwd?: string;
     sessionId: string;
@@ -177,6 +216,8 @@ export type JevRankResult = {
     requestCount: 1;
     capabilitiesTotal: number;
     pendingOutcome?: JevPendingOutcome;
+    /** additive：agent-team 判定结论（只在接入 agent-team 判定时返回）。 */
+    agentTeam?: JevAgentTeamDecision;
 } | {
     ok: false;
     code: JevErrorCode;
@@ -251,6 +292,8 @@ export type JevApplyResult = {
      */
     elapsedMs?: number;
     pendingOutcome?: JevPendingOutcome;
+    /** additive：agent-team 自动启用/派生选择结果。 */
+    agentTeam?: JevAgentTeamActivation;
 } | {
     ok: false;
     code: JevApplyErrorCode;
@@ -342,6 +385,7 @@ export type JevPrevState = {
 };
 /** 宿主日志接口（`ctx.logger` 的结构子集；缺省时静默）。 */
 export interface JevLogger {
+    info?(message: string): void;
     warn?(message: string): void;
     error?(message: string): void;
 }

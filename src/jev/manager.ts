@@ -18,6 +18,14 @@
 import { performance } from "node:perf_hooks";
 
 import { errMessage } from "../shared/errors.js";
+import {
+  AGENT_TEAM_DERIVE_GUIDANCE,
+  DEFAULT_AGENT_TEAM_DERIVE_MODE,
+  buildAgentTeamDeriveQuestions,
+  mentionsAgentTeam,
+  parseAgentTeamDeriveMode,
+} from "./agent-team.js";
+import type { AgentTeamController, AgentTeamDeriveChoice } from "./agent-team.js";
 import { createJevApplyEngine } from "./apply.js";
 import type { JevApplyEngine, JevCapabilityService } from "./apply.js";
 import type { JevLogger } from "./types.js";
@@ -44,9 +52,20 @@ import {
   postSystemOne,
   systemOneURL,
   toRankItem,
+  truncateCodepoints,
 } from "./rank.js";
+import type { SystemOneRequest } from "./rank.js";
 import { runWithConcurrencySignal } from "../shared/concurrency.js";
-import type { JevCapability, JevConfig, JevErrorCode, JevHostContext, JevRankResult, JevTestResult } from "./types.js";
+import type {
+  AgentTeamDeriveMode,
+  JevApplyResult,
+  JevCapability,
+  JevConfig,
+  JevErrorCode,
+  JevHostContext,
+  JevRankResult,
+  JevTestResult,
+} from "./types.js";
 
 /** 管理器构造参数。 */
 export interface JevManagerDeps {
@@ -62,6 +81,8 @@ export interface JevManagerDeps {
   sleep?: (ms: number) => Promise<void>;
   /** 可注入的时钟（测试用；默认 Date.now）。 */
   now?: () => number;
+  /** agent-team 自动启用控制器（缺省 = 关闭该维度，旧装配行为不变）。 */
+  agentTeam?: AgentTeamController;
 }
 
 /** 对 RPC 暴露的 Jev 服务形状（`PanelRpcService.jev`）。 */
@@ -122,6 +143,37 @@ export function createJevManager(deps: JevManagerDeps): JevManager {
     ...(deps.sleep !== undefined ? { sleep: deps.sleep } : {}),
     ...(deps.now !== undefined ? { now: deps.now } : {}),
   });
+
+  /** prompt-only 触发 agent-team 时现场问一次 Jev 选派生方式（失败回退默认）。 */
+  async function chooseAgentTeamDeriveModeForText(text: string): Promise<AgentTeamDeriveChoice> {
+    const fallback: AgentTeamDeriveChoice = {
+      deriveMode: DEFAULT_AGENT_TEAM_DERIVE_MODE,
+      deriveModeSource: "default",
+    };
+    try {
+      const draft = truncateCodepoints(text.trim(), 8000);
+      if (draft.length === 0) return fallback;
+      const { config, key, secrets } = await loadContext();
+      if (key.source === "none" || key.value === undefined) return fallback;
+      const request: SystemOneRequest = {
+        model: config.model,
+        state: { request: draft, guidance: AGENT_TEAM_DERIVE_GUIDANCE },
+        questions: buildAgentTeamDeriveQuestions(),
+      };
+      const response = await postSystemOne(systemOneURL(config.baseURL), request, key.value, {
+        ...(deps.fetchImpl !== undefined ? { fetchImpl: deps.fetchImpl } : {}),
+        ...(deps.sleep !== undefined ? { sleep: deps.sleep } : {}),
+        timeoutMs: Math.min(config.timeoutMs, 8000),
+        secrets,
+      });
+      const mode = parseAgentTeamDeriveMode(response.json);
+      if (mode === undefined) return fallback;
+      return { deriveMode: mode, deriveModeSource: "jev" };
+    } catch {
+      return fallback;
+    }
+  }
+  deps.agentTeam?.setDeriveChooser(chooseAgentTeamDeriveModeForText);
 
   /** 读取配置 + 解析密钥 + 计算脱敏明文集合（每次请求都重新读，不缓存）。 */
   async function loadContext(): Promise<{
@@ -249,6 +301,9 @@ export function createJevManager(deps: JevManagerDeps): JevManager {
       return result;
     }
 
+    const agentTeam = deps.agentTeam;
+    const mentioned = agentTeam !== undefined && mentionsAgentTeam(draft);
+
     const started = performance.now();
     try {
       // 三维判据 + 体积分片：三维请求体积约为单维的 2.3×，150–300 条能力会分成
@@ -256,6 +311,13 @@ export function createJevManager(deps: JevManagerDeps): JevManager {
       // `await`，墙钟 = 片数 × 单片，是评分 5s 级的主因）；任一片失败即取消其余
       // 在飞请求并按该错误整体失败（不返回半份结果）。
       const plan = buildSystemOneRequests(config, capabilities, draft);
+      if (mentioned && plan.requests.length > 0) {
+        // 仅在输入提到 agent-team 时追加 3 条派生方式定义题，避免常规请求变重；
+        // 题目与能力题同为 noul，解析仍走同一个 answers 对象。
+        const firstRequest = plan.requests[0]!;
+        Object.assign(firstRequest.questions, buildAgentTeamDeriveQuestions());
+        firstRequest.state.guidance = `${firstRequest.state.guidance} ${AGENT_TEAM_DERIVE_GUIDANCE}`;
+      }
       const answers: Record<string, unknown> = {};
       const usage = { input_tokens: 0, output_tokens: 0 };
       let model = config.model;
@@ -284,6 +346,22 @@ export function createJevManager(deps: JevManagerDeps): JevManager {
       const items = capabilities.map((capability) => toRankItem(capability, parseRankScore(mergedJson, capability.id)));
       items.sort(compareRankItems);
       const pendingOutcome = engine.consumePendingOutcome(sessionId);
+      let agentTeamDecision: ReturnType<NonNullable<typeof agentTeam>["recordDecision"]> | undefined;
+      if (agentTeam !== undefined) {
+        let deriveMode: AgentTeamDeriveMode | undefined;
+        let deriveModeSource: "jev" | "default" | undefined;
+        if (mentioned) {
+          const parsed = parseAgentTeamDeriveMode(mergedJson);
+          deriveMode = parsed ?? DEFAULT_AGENT_TEAM_DERIVE_MODE;
+          deriveModeSource = parsed !== undefined ? "jev" : "default";
+        }
+        agentTeamDecision = agentTeam.recordDecision({
+          sessionId,
+          mentioned,
+          ...(deriveMode !== undefined ? { deriveMode } : {}),
+          ...(deriveModeSource !== undefined ? { deriveModeSource } : {}),
+        });
+      }
       const result: JevRankResult = {
         ok: true,
         items,
@@ -295,6 +373,7 @@ export function createJevManager(deps: JevManagerDeps): JevManager {
         capabilitiesTotal: capabilities.length,
       };
       if (pendingOutcome !== undefined) result.pendingOutcome = pendingOutcome;
+      if (agentTeamDecision !== undefined) result.agentTeam = agentTeamDecision;
       return result;
     } catch (error) {
       return failureOf(error, secrets);
@@ -302,7 +381,19 @@ export function createJevManager(deps: JevManagerDeps): JevManager {
   }
 
   async function apply(input: unknown): Promise<unknown> {
-    return engine.apply(input);
+    const result = await engine.apply(input);
+    if (result.ok && deps.agentTeam !== undefined) {
+      const payload =
+        input !== null && typeof input === "object" && !Array.isArray(input)
+          ? (input as Record<string, unknown>)
+          : {};
+      const sessionId = typeof payload.sessionId === "string" ? payload.sessionId.trim() : "";
+      if (sessionId.length > 0) {
+        const activation = await deps.agentTeam.applyForSession({ sessionId });
+        (result as Extract<JevApplyResult, { ok: true }>).agentTeam = activation;
+      }
+    }
+    return result;
   }
 
   function dispose(): void {

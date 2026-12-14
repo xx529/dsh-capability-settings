@@ -603,7 +603,11 @@ function useDeriveMode(api: CapabilityPanelApi | undefined, enabled = true) {
       try {
         const result = await api.derive.set(mode);
         if (!result.ok) throw new Error(result.errors.join("; "));
-        setInfo((prev) => ({ mode, ...(prev?.derived !== undefined ? { derived: prev.derived } : {}) }));
+        setInfo((prev) => ({
+          mode,
+          ...(prev?.derived !== undefined ? { derived: prev.derived } : {}),
+          ...(prev?.agentTeam !== undefined ? { agentTeam: prev.agentTeam } : {}),
+        }));
         if (typeof window !== "undefined") window.dispatchEvent(new Event(DERIVE_CHANGED_EVENT));
       } catch (err) {
         setError(String(err instanceof Error ? err.message : err));
@@ -1633,6 +1637,10 @@ function useDecision(options: UseDecisionOptions): DecisionController {
         // 冷会话排队：宿主此时没有写会话态，先乐观回显 chips（UX §8.6）。
         if (result.pending) {
           onOptimisticApplied(selected.map((item) => ({ kind: item.kind, name: item.name })));
+        }
+        // 判定可能自动开启原生 agent-team / 自动选择派生方式：通知派生状态刷新。
+        if (result.agentTeam?.selected === true && typeof window !== "undefined") {
+          window.dispatchEvent(new Event(DERIVE_CHANGED_EVENT));
         }
         onRefreshCapabilities();
         // task-42 后 skipped 也包含「状态已一致」项（reason already-applied），
@@ -2929,6 +2937,27 @@ export function CapabilityPanel(props: PanelProps & { initialTab?: TabId }) {
               {scopeState !== "" ? <> · {scopeState}</> : null}
             </span>
           )}
+          {tab !== "prompt" && derive.info?.agentTeam !== undefined && derive.info.agentTeam.enabled && (
+            <span
+              className="skp-dock-tag skp-dock-tag-agent-team"
+              data-agent-team-status="enabled"
+              title="由 Jev 能力判定自动开启；不属于能力项，不受可见性 / 白名单 / 阈值约束，面板不提供开关"
+            >
+              Agent Team 已开启
+            </span>
+          )}
+          {tab !== "prompt" &&
+            derive.info?.agentTeam !== undefined &&
+            !derive.info.agentTeam.enabled &&
+            (derive.info.agentTeam.lastStatus === "failed" || derive.info.agentTeam.lastStatus === "unavailable") && (
+              <span
+                className="skp-dock-tag skp-dock-tag-agent-team-warn"
+                data-agent-team-status="warn"
+                title={derive.info.agentTeam.errors?.[0] ?? "Jev 判定命中 agent-team 但未能在宿主开启"}
+              >
+                Agent Team 未开启
+              </span>
+            )}
           {tab === "prompt" ? (
             <span
               className="skp-dock-tag skp-dock-tag-preset"

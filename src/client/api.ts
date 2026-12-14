@@ -1000,12 +1000,41 @@ export interface DerivedInfo {
   dynamic?: DerivedDynamicInfo;
 }
 
+/** agent-team 自动启用结果状态（与宿主 `AgentTeamActivationStatus` 同构）。 */
+export type AgentTeamActivationStatus =
+  | "enabled"
+  | "already-enabled"
+  | "pending"
+  | "skipped"
+  | "unavailable"
+  | "failed";
+
+/** `jev.apply` 里 agent-team 自动启用的附加结果。 */
+export interface AgentTeamActivation {
+  selected: boolean;
+  status: AgentTeamActivationStatus;
+  deriveMode?: DeriveMode;
+  deriveModeApplied?: boolean;
+  reason?: string;
+  errors?: string[];
+}
+
+/** 会话级 agent-team 只读状态（面板仅展示，不提供开关）。 */
+export interface AgentTeamStatus {
+  supported: boolean;
+  enabled: boolean;
+  lastStatus?: AgentTeamActivationStatus;
+  errors?: string[];
+}
+
 /** `session.deriveGet` 的返回。 */
 export interface DeriveGetResult {
   /** 本会话之后创建 child 时使用的模式（缺省 `session`）。 */
   mode: DeriveMode;
   /** 本会话自身作为派生会话时的创建快照；非派生会话为 undefined。 */
   derived?: DerivedInfo;
+  /** 原生 agent-team 只读状态（旧宿主 / 旧 mock 缺失时按未提供处理）。 */
+  agentTeam?: AgentTeamStatus;
 }
 
 /** 派生继承 API（会话作用域）。 */
@@ -1349,6 +1378,13 @@ export type JevRankResult =
       requestCount: 1;
       capabilitiesTotal: number;
       pendingOutcome?: JevPendingOutcome;
+      /** additive：agent-team 判定结论（输入提到 agent-team 时 selected=true）。 */
+      agentTeam?: {
+        selected: boolean;
+        mentioned: boolean;
+        deriveMode?: "session" | "workspace" | "dynamic";
+        deriveModeSource?: "jev" | "default";
+      };
     }
   | { ok: false; code: JevErrorCode; errors: string[] };
 
@@ -1404,6 +1440,8 @@ export type JevApplyResult =
       failed?: JevApplyFailed[];
       errors?: string[];
       pendingOutcome?: JevPendingOutcome;
+      /** additive：agent-team 自动启用结果（不属于可勾选能力项）。 */
+      agentTeam?: AgentTeamActivation;
     }
   | { ok: false; code: JevApplyErrorCode; errors: string[] };
 

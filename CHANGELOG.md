@@ -3,6 +3,41 @@
 本项目遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，
 版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [Unreleased]
+
+### 新增
+
+- **Jev 能力判定支持原生 agent-team（v1.21）**：能力判定额外识别输入是否提到使用
+  DSH 原生 agent-team（`agent-team` / `agent team` / `团队协作` / `智能体团队` /
+  `团队模式` / `多 agent 协作`；同句紧邻的明确否定不算）。命中即自动开启根会话的
+  Team 模式（`ctx.agentTeams.setEnabled(rootAgent, true)`），并在三种既有派生继承
+  方式（`session` / `workspace` / `dynamic`）中由 Jev 自动选择一种写入本会话
+  `deriveMode`；使用侧无感（不新增能力项 / 按钮 / 参数 / 选择项）。
+- **判定输入两路**：`jev.rank` 对 dsh-commander 的 draft（任务标题 + 目标 +
+  `capabilityNeeds`）识别；派发 `prompt` 不在 draft 里，由 `agent/pre-step` 观察
+  根会话用户消息补识别（Team 工具/guidance 从下一步起可见）。
+- **幂等与回退**：`isEnabled=true` 不重复 `setEnabled`；冷会话排队到
+  `agent/created` 补启用；只作用于根会话（子会话继承、不越权）；`setEnabled`
+  失败 fail-open（能力 apply 仍成功，只 warn + `jev.apply.agentTeam` 标 `failed`
+  并带 `errors`，后续触发可重试）；宿主无 `agentTeams` 时标 `unavailable`。
+- **只读状态**：`jev.rank` / `jev.apply` 成功响应 additive 字段 `agentTeam`；
+  `session.deriveGet` additive 返回 `agentTeam: {supported, enabled, lastStatus?, errors?}`；
+  会话能力页筛选行只读标签显示「Agent Team 已开启」/「Agent Team 未开启」，无开关控件。
+- **边界**：agent-team 不进入 `enumerateCapabilities()` / rank `items` / 三域计数，
+  不受可见性（白名单）、`jevExcluded`、项目默认关闭与 `decisionThreshold` 影响；
+  DSH `0.2.2-rc.3` 的 base bundle 已挂载 agent-team 服务与任务板工具，无 Plugins
+  开关、不改 profile / DSH 本体 / dsh-commander。
+
+### 内部
+
+- 新增 `src/jev/agent-team.ts`（提及检测、派生方式 3 条 noul 题构造/解析、自动启用
+  控制器、pre-step prompt 观察、状态记录）；`jev/manager.ts` 命中时追加派生方式题并
+  调用控制器，prompt-only 路径现场用 Jev 选派生方式（单次上限 8s）；`src/index.ts`
+  装配与 `deriveGet` 状态；客户端 `api.ts` / `api-adapter.ts` 解析状态，
+  `composer-capability.tsx` 渲染只读标签；新增 `tests/agent-team.test.mjs`（10 条）。
+- 调研与实现方案：`docs/architecture/agent-team-auto.md`。
+- 验证：`pnpm typecheck`；`pnpm test`（28/28）；`pnpm build`。
+
 ## [1.20.0] - 2026-12-07
 
 ### 新增

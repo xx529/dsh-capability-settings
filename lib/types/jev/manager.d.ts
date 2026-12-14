@@ -14,6 +14,7 @@
  *
  * @module dsh-capability-settings/jev/manager
  */
+import type { AgentTeamController } from "./agent-team.js";
 import type { JevCapabilityService } from "./apply.js";
 import type { JevLogger } from "./types.js";
 import type { JevHostContext } from "./types.js";
@@ -31,6 +32,8 @@ export interface JevManagerDeps {
     sleep?: (ms: number) => Promise<void>;
     /** 可注入的时钟（测试用；默认 Date.now）。 */
     now?: () => number;
+    /** agent-team 自动启用控制器（缺省 = 关闭该维度，旧装配行为不变）。 */
+    agentTeam?: AgentTeamController;
 }
 /** 对 RPC 暴露的 Jev 服务形状（`PanelRpcService.jev`）。 */
 export interface JevManager {
