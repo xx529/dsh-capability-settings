@@ -91,7 +91,7 @@ export function scanInjectedMcpFibers(ctx: any): InjectedMcpInstance[] {
   const found: InjectedMcpInstance[] = [];
   let runtimes: unknown[] = [];
   try {
-    const registry = ctx?.root?.registry ?? ctx?.registry;
+    const registry = ctx?.registry;
     if (registry === undefined) return found;
     runtimes = typeof (registry as Map<unknown, unknown>).values === "function" ? toArray((registry as Map<unknown, unknown>).values()) : toArray(registry);
   } catch {
@@ -175,7 +175,7 @@ export function scanInjectedMcpNamespaces(
   const found: InjectedMcpInstance[] = [];
   let schemas: unknown;
   try {
-    const tools = ctx?.root?.get?.("tools") ?? ctx?.get?.("tools");
+    const tools = ctx?.get?.("tools");
     schemas = tools?.schemas?.();
   } catch {
     return found;

@@ -728,7 +728,7 @@ function visibleToolNames(agentTools: any, scopeKey: any): string[] | undefined 
 /** 默认的全局 tools 访问器：从 agent 的 scoped ctx 反查 root 视图。 */
 function rootToolsOf(agent: any): any {
   try {
-    return agent?.ctx?.root?.get?.("tools") ?? agent?.ctx?.get?.("tools");
+    return agent?.ctx?.get?.("tools");
   } catch {
     return undefined;
   }
@@ -890,7 +890,7 @@ export function createToolsManager(ctx: any, deps: ToolsManagerDeps = {}): Tools
   const globalTools = (): any => {
     if (deps.globalTools !== undefined) return deps.globalTools();
     try {
-      return ctx?.root?.get?.("tools") ?? ctx?.get?.("tools");
+      return ctx?.get?.("tools");
     } catch {
       return undefined;
     }
