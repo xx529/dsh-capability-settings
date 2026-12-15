@@ -442,15 +442,14 @@ export function mountRpcChannel(ctx: any, service: PanelRpcService) {
   }
 
   let disposeRoute: unknown;
-  const stopInject = ctx.inject(["connection", "webServer"], (hostCtx: any) => {
-    const connection = hostCtx.connection;
+  const stopInject = ctx.inject(["webServer"], (hostCtx: any) => {
     const webServer = hostCtx.webServer;
-    if (connection?.requestRejection === undefined || webServer?.register === undefined) {
-      ctx.logger?.warn?.("capability-panel: `connection`/`webServer` unavailable; host RPC channel not mounted");
+    if (webServer?.register === undefined) {
+      ctx.logger?.warn?.("capability-panel: `webServer` unavailable; host RPC channel not mounted");
       return;
     }
     disposeRoute = hostCtx.effect(
-      () => webServer.register({ kind: "prefix", path: CHANNEL, handler: createChannelRoute(connection, handler) }),
+      () => webServer.register({ kind: "prefix", path: CHANNEL, handler: createChannelRoute(handler), auth: "required" }),
       `capability-panel: ${CHANNEL} rpc channel`,
     );
   });
@@ -485,7 +484,7 @@ function endpointFromPath(pathname: string): string | undefined {
  * `handler(endpoint, payload)`，最后以 `{ type: "server-response", rpcId, result }`
  * 回写（HTTP 始终 200，业务失败在 result 里表达，与宿主同款语义）。
  */
-function createChannelRoute(connection: any, handler: (endpoint: string, payload: unknown) => Promise<RpcResult>) {
+function createChannelRoute(handler: (endpoint: string, payload: unknown) => Promise<RpcResult>) {
   /** 写一个 JSON 响应。 */
   const respond = (res: any, body: unknown) => {
     const payload = JSON.stringify(body);
@@ -502,13 +501,6 @@ function createChannelRoute(connection: any, handler: (endpoint: string, payload
     });
 
   return async (req: any, res: any) => {
-    const rejection = connection.requestRejection(req);
-    if (rejection !== undefined) {
-      res.writeHead(rejection);
-      res.end(rejection === 401 ? "unauthorized" : "forbidden");
-      return;
-    }
-
     const endpoint = endpointFromPath(new URL(req.url ?? "/", "http://dsh.internal").pathname);
     if (req.method !== "POST" || endpoint === undefined) {
       res.writeHead(404);

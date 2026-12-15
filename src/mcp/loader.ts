@@ -604,7 +604,7 @@ export function createMcpLoader(ctx: any, deps: McpLoaderDeps = {}): McpLoader {
    */
   function knownGlobalServerNames(): Set<string> {
     const names = new Set<string>();
-    const tools = ctx.root?.get?.("tools") ?? ctx.get?.("tools");
+    const tools = ctx.get?.("tools");
     if (typeof tools?.schemas !== "function") return names;
     let schemas: unknown;
     try {
@@ -824,7 +824,7 @@ export function createMcpLoader(ctx: any, deps: McpLoaderDeps = {}): McpLoader {
    * 服务缺失）时返回空数组，调用方据此降级。
    */
   function globalToolNames(serverNames: readonly string[]): string[] {
-    const tools = ctx.root?.get?.("tools") ?? ctx.get?.("tools");
+    const tools = ctx.get?.("tools");
     if (typeof tools?.schemas !== "function") return [];
     let schemas: unknown;
     try {
@@ -1122,7 +1122,7 @@ export function createMcpLoader(ctx: any, deps: McpLoaderDeps = {}): McpLoader {
   function rootSideServerNames(): Set<string> {
     const names = new Set<string>();
     for (const mount of globalMounts) names.add(mount.serverName);
-    const tools = ctx.root?.get?.("tools") ?? ctx.get?.("tools");
+    const tools = ctx.get?.("tools");
     if (typeof tools?.schemas !== "function") return names;
     let schemas: unknown;
     try {

@@ -3,7 +3,7 @@
   "description": "dsh plugin: browse and manage project-level and global capabilities (skills, MCP servers, …) from the web GUI",
   "version": "1.21.0",
   "engines": {
-    "dsh": ">=0.2.0-rc.2 <0.3.0"
+    "dsh": "^0.3.0-rc.2"
   },
   "type": "module",
   "main": "lib/index.js",
