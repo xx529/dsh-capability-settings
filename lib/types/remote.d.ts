@@ -261,10 +261,13 @@ export declare function handleEndpoint(service: PanelRpcService, endpoint: strin
  *
  *   - `ctx.inject(["connection", "webServer"], ...)`：等两端服务就位再挂，
  *     早于 webServer 出现就挂会拿不到服务；
- *   - `connection.requestRejection(req)`：宿主的 Host/Origin 信任检查 + 浏览器
- *     会话认证（未认证 401 / 不受信来源 403）；
- *   - `webServer.register({ kind: "prefix", path: CHANNEL, handler })`：注册
- *     前缀路由。注册生命周期挂在**本插件的 fiber** 上（`ctx.effect`），插件
+ *   - 鉴权：DSH 0.2.x 走 `connection.requestRejection(req)`（Host/Origin 信任检查
+ *     + 浏览器会话认证，未认证 401 / 不受信来源 403）；DSH 0.3.0 已移除
+ *     `requestRejection`，改为 `webServer.register(..., { auth: "required" })` 由
+ *     WebServer 准入并把 `peer` 传给 handler，handler 再校验
+ *     `peer.principal.kind === "owner"`（缺 peer 401 / 非 owner 403）。
+ *   - `webServer.register({ kind: "prefix", path: CHANNEL, handler, auth: "required" })`：
+ *     注册前缀路由。注册生命周期挂在**本插件的 fiber** 上（`ctx.effect`），插件
  *     卸载 / 重载即摘除，不会留下旧 handler。
  *
  * 线上信封与 `dsh-client-connection` 客户端 `rpc.call` 保持一致（见

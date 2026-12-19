@@ -31,6 +31,7 @@ import {
   type McpInvokeResult,
 } from "./invoke.js";
 import { GLOBAL_MCP_FILE_NAME, globalMcpDirs, projectMcpFile } from "./paths.js";
+import { tryToolSchemas } from "../shared/tools-api.js";
 import type { OverridesManager } from "../overrides/manager.js";
 import type { CapabilityDefaults } from "../overrides/types.js";
 import { INVISIBLE_CAPABILITY_ERROR } from "../shared/visibility.js";
@@ -502,7 +503,7 @@ export function createMcpManager(deps: McpManagerDeps, loader: McpLoader, overri
     if (tools === undefined || typeof tools.execute !== "function") {
       return { ok: false, errors: ["宿主 tools 服务不可用（版本过旧？）：无法调试外部注入实例"] };
     }
-    const schemas = typeof tools.schemas === "function" ? tools.schemas() : [];
+    const schemas = tryToolSchemas(tools) ?? [];
     const match = (Array.isArray(schemas) ? schemas : []).find((schema: any) => {
       const parsed = parseMcpToolName(typeof schema?.name === "string" ? schema.name : "");
       return parsed !== undefined && parsed.serverName === serverName && parsed.tool === tool;
@@ -528,18 +529,32 @@ export function createMcpManager(deps: McpManagerDeps, loader: McpLoader, overri
     const startedAt = Date.now();
     try {
       const outcome = await tools.execute({
-        calls: [{ id: MCP_DEBUG_CALL_ID, name: match.name as string, arguments: JSON.stringify(args.value) }],
+        calls: [{ type: "tool-call", id: MCP_DEBUG_CALL_ID, name: match.name as string, arguments: JSON.stringify(args.value) }],
         signal: controller.signal,
       });
       const first = outcome?.results?.[0]?.result;
       if (first === undefined || first === null) {
         return { ok: false, errors: ["宿主没有返回调用结果（可能被 guard 拦截或工具不可执行）"] };
       }
-      const content = Array.isArray(first.content) ? (first.content as Array<Record<string, unknown>>) : [];
-      const structuredContent = (first as { structuredContent?: unknown }).structuredContent;
+      // 0.2.x / 0.3.0 的 ToolExecutionResult 把 MCP 工具返回的规范值放在 `value`
+      // （`{ content, structuredContent? }`），`content` 是模型投影；旧版/极简
+      // mock 可能直接把 MCP 字段摊在结果上。两种形状都兼容，避免调试弹窗丢
+      // structuredContent。`first.value` 是 MCP 规范对象时优先用它。
+      const value = (first as { value?: unknown }).value;
+      const mcpValue =
+        value !== null && typeof value === "object" && !Array.isArray(value) ? (value as Record<string, unknown>) : undefined;
+      const contentSource = Array.isArray(mcpValue?.content)
+        ? mcpValue?.content
+        : Array.isArray(first.content)
+          ? (first.content as Array<Record<string, unknown>>)
+          : [];
+      const structuredContent =
+        mcpValue !== undefined && "structuredContent" in mcpValue
+          ? mcpValue.structuredContent
+          : (first as { structuredContent?: unknown }).structuredContent;
       return {
         ok: true,
-        content: boundInvokeContent(content),
+        content: boundInvokeContent(Array.isArray(contentSource) ? (contentSource as Array<Record<string, unknown>>) : []),
         ...(structuredContent !== undefined ? { structuredContent: boundInvokeValue(structuredContent) } : {}),
         isError: (first as { isError?: unknown }).isError === true,
         elapsedMs: Date.now() - startedAt,
@@ -690,7 +705,7 @@ export function createMcpManager(deps: McpManagerDeps, loader: McpLoader, overri
       /* 发现器失败：继续用工具注册表 + 使用记录 */
     }
     try {
-      const schemas = deps.tools?.()?.schemas?.() ?? [];
+      const schemas = tryToolSchemas(deps.tools?.()) ?? [];
       for (const schema of Array.isArray(schemas) ? schemas : []) {
         const parsed = parseMcpToolName(typeof schema?.name === "string" ? schema.name : "");
         if (parsed === undefined || owned.has(parsed.serverName)) continue;

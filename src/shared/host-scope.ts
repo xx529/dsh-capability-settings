@@ -10,8 +10,9 @@
  * 本插件的 `@deepseek-ai/dsh-scope` 副本与宿主不是同一模块实例（`kScope` 是普通
  * Symbol），必须经宿主 loader import 同一份模块，与 `dsh-mcp-client` 同法。
  *
- * 解析失败（headless / 旧外壳）时返回 undefined，调用方退回无参 `schemas()`
- * （行为与修复前一致），并在诊断里标注 `scopeKeyResolved:false`。
+ * 解析失败（headless / 旧外壳）时返回 undefined，调用方在 0.2.x 退回无参
+ * `schemas()`（行为与修复前一致），0.3.0 的 `getAll()` 允许以真实 agent 作为
+ * viewing scope 兜底；并在诊断里标注 `scopeKeyResolved:false`。
  *
  * @module dsh-capability-settings/shared/host-scope
  */

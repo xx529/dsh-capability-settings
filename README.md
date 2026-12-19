@@ -34,10 +34,15 @@ Skills / MCP / Tools（Tools 以插件为单元），一次请求批量打 0–1
 > （「全局面板」图标排）与同 id 的 `main` keyed 槽，**需要 dsh 外壳 ≥ 0.2.0-rc.2**
 > （桌面应用 0.2.0-rc.2 即有；更早的 `0.1.2-alpha.2` 只有 `sidebar.footer.action`，
 > 那时入口与主区域面板都不会注册——升级外壳即可）。
-> 兼容范围由 `package.json` 的 `engines.dsh`（`>=0.2.0-rc.2 <0.3.0`，即 0.2.x 全系，
-> 含预发布）统一声明；**当前已验证到 0.2.2-rc.1**（宿主侧 A–M 契约与客户端 24 条
-> 契约审计均无 breaking；0.2.2 给 `main` outlet 新增的 `.mainPanel` 包裹层不影响
-> 面板全高与内部滚动）。
+> 兼容范围由 `package.json` 的 `engines.dsh`（`>=0.2.0-rc.2 <0.4.0`，即 0.2.x 与
+> 0.3.x 全系，含预发布）统一声明；运行时**已验证到 0.2.2-rc.1**（宿主侧 A–M 契约与
+> 客户端 24 条契约审计均无 breaking；0.2.2 给 `main` outlet 新增的 `.mainPanel` 包裹层
+> 不影响面板全高与内部滚动）。**已在 DSH 0.3.0-rc3 隔离 profile 实机验证通过
+> （2026-12-19）**：统一 8 插件隔离验证环境（临时 Node 24.22.3 + 临时安装
+> `@deepseek-ai/dsh@0.3.0-rc.3` + 临时 `DSH_HOME`/web profile + 无头 Chromium，
+> 未触碰 desktop profile）；`tools.schemas()` / `view()` 移除后的 `tools.getAll(scope?)`
+> 与注册表 `layers` 适配、MCP 工具发现/限制/调试、`/capability-panel` 鉴权
+> （未认证 401 / owner 200 / 非 owner 403）与 Host 稳定性均已实测通过。
 
 ## 它能做什么
 

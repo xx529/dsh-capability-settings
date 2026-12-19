@@ -29,6 +29,8 @@ import { parseMcpToolName } from "../../mcp/usage.js";
 import { attributeMcpNamespace, attributeTool, isHostBuiltinTool } from "../../shared/plugin-attribution.js";
 import type { McpNamespaceRule } from "../../shared/plugin-attribution.js";
 import { isHostOwnedPackage } from "../../shared/host-injected.js";
+import { tryToolSchemas } from "../../shared/tools-api.js";
+import { rootContextOf } from "../../shared/context-root.js";
 import { createAttributionCache, type AttributionCache } from "./cache.js";
 import { emptyHostToolCatalog, loadHostToolCatalog, type HostToolCatalog } from "./host-catalog.js";
 import { createRuntimeAttributor, type RuntimeAttributor } from "./runtime.js";
@@ -263,15 +265,12 @@ export function createAttributionResolver(deps: AttributionResolverDeps): Attrib
     }
   }
 
-  /** 同步取当前全局工具定义（异常给空数组，绝不抛）。 */
+  /** 同步取当前全局工具定义（0.2.x `schemas()` / 0.3.0 `getAll()`；异常给空数组）。 */
   function schemasOf(): Array<{ name: string; description?: unknown; parameters?: unknown }> {
-    try {
-      const schemas = ctx?.get?.("tools")?.schemas?.();
-      if (!Array.isArray(schemas)) return [];
-      return schemas as Array<{ name: string; description?: unknown; parameters?: unknown }>;
-    } catch {
-      return [];
-    }
+    const tools = rootContextOf(ctx)?.get?.("tools") ?? ctx?.get?.("tools");
+    const schemas = tryToolSchemas(tools);
+    if (!Array.isArray(schemas)) return [];
+    return schemas as Array<{ name: string; description?: unknown; parameters?: unknown }>;
   }
 
   /** 重建 fiber 名 → 包 id 映射（同步、零 IO；loader 不可用时只用已扫描包名）。 */

@@ -55,6 +55,8 @@ import { installPromptInjection } from "./prompt/inject.js";
 import { createSessionBulk } from "./session-bulk.js";
 import type { SessionBulk } from "./session-bulk.js";
 import { annotateSkillDefaults } from "./shared/skill-defaults.js";
+import { tryToolSchemas } from "./shared/tools-api.js";
+import { rootContextOf } from "./shared/context-root.js";
 import { mountRpcChannel } from "./remote.js";
 
 /** Cordis 插件名（对应 cordis.patch.yml 里的插件 id）。 */
@@ -554,7 +556,8 @@ export function apply(ctx: any, config: Config = {}) {
     // 只读；tools 服务缺失或任何异常都静默降级为 []（评分照常，只是缺 tools）。
     mcpTools: (serverName: string) => {
       try {
-        const schemas = ctx.get?.("tools")?.schemas?.() ?? [];
+        const toolsService = rootContextOf(ctx)?.get?.("tools") ?? ctx?.get?.("tools");
+        const schemas = tryToolSchemas(toolsService) ?? [];
         const prefix = `mcp__${serverName}__`;
         const tools: Array<{ name: string; description?: string }> = [];
         for (const schema of Array.isArray(schemas) ? schemas : []) {

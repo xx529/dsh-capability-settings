@@ -106,7 +106,7 @@ danger-full-access 审批重试同一条命令即可。手动兜底通道仍是 
 | `src/derive/manager.ts` | 派生继承（spawn-time snapshot）：`agent/created` 且 `source=startup` 时按父会话 `deriveMode`（`session` / `workspace` / `dynamic`）把三域显式覆盖写入 child 记录；动态模式的打分在 `auto-select.ts`，这里消费结果并在失败/空集时回退 `session`；早于三个域注册 |
 | `src/derive/auto-select.ts` | **派生动态选择（v24）**：`tools/pre-execute`（被 await）抓 spawn 首条任务 → 工作区基线枚举 + Jev 打分 → pending；`agent/created` 晚期（三域之后）await `setSessionEnabled*` 收敛；失败 fail-open，不阻塞 spawn |
 | `src/session-state-reconcile.ts` | 孤儿记录对账调度（启动后 / 每 24h 存在性校验；`session/disposed` 只标记不删；持久化服务缺失/抛错一律保留） |
-| `src/shared/` | 通用：原子写、文件锁、工作区根（= 项目根）解析、agents home、JSON 配置、skill 定位/来源；`visibility.ts` = 能力可见性/每工作区默认纯计算（v21） |
+| `src/shared/` | 通用：原子写、文件锁、工作区根（= 项目根）解析、agents home、JSON 配置、skill 定位/来源；`visibility.ts` = 能力可见性/每工作区默认纯计算（v21）；`tools-api.ts` = 宿主 `tools` 服务 0.2.x `schemas()` / 0.3.0 `getAll()` 跨版本适配与 schema 投影；`context-root.ts` = Cordis 4.1 `ctx.root` / 4.2 `Symbol.for("cordis.root")` 根上下文兼容访问 |
 
 RPC 返回形状有硬约束（见 `src/remote.ts` 文件头）：传输层恒为 `{ ok: true, value }`；
 业务失败必须包成 `value: { ok: false, errors: [...] }`，**不能**直接返回通道层失败信封，
@@ -270,9 +270,14 @@ RPC 返回形状有硬约束（见 `src/remote.ts` 文件头）：传输层恒�
   fixed 全屏弹窗，active 相位随首屏行整行消失。
 - **外壳版本 ≥ 0.2.0-rc.2**：`sidebar.panellist` 在更早的 `0.1.2-alpha.2` 里不存在
   （那时只有 `sidebar.footer.action`），用它验证会把"注册没生效"误判成缺陷。
-  当前已验证到 **0.2.2-rc.1**（见 `package.json` 的 `engines.dsh`）；0.2.2 给 `main`
+  运行时已验证到 **0.2.2-rc.1**（见 `package.json` 的 `engines.dsh`）；0.2.2 给 `main`
   outlet 加了 `.mainPanel` 包裹层（`flex:1;min-height:0;flex-direction:column`），
-  `.skp-main{height:100%}` 仍能全高、列表内部滚动，无需额外样式。
+  `.skp-main{height:100%}` 仍能全高、列表内部滚动，无需额外样式。**已在 DSH 0.3.0-rc3
+  隔离 profile 实机验证通过（2026-12-19）**：临时 Node 24.22.3 + 临时
+  `@deepseek-ai/dsh@0.3.0-rc.3` + 临时 `DSH_HOME`/web profile + 无头 Chromium（未触碰
+  desktop profile）；Skills/Tools/MCP 页面、`/capability-panel` 鉴权（未认证 401 /
+  owner 200 / 非 owner 403）、MCP 发现/限制/调试与 tools 限制路径均通过，无 `ctx.root`
+  致命异常（工具枚举走 `src/shared/tools-api.ts`，root 走 `src/shared/context-root.ts`）。
 - **客户端 bundle 协议**：tsdown 输出 lazy-CJS（`window.__ModuleLoader__.load({ id, factory })`），
   `react` / `react-dom` / `react/jsx-runtime` 必须 external（`deps.neverBundle: true`）；
   打进第二份 React 会让 hooks 崩。改 `tsdown.config.ts` 前先读注释里的历史坑。
@@ -409,9 +414,11 @@ RPC 返回形状有硬约束（见 `src/remote.ts` 文件头）：传输层恒�
 - **宿主兼容版本声明**：`package.json` 的 `engines.dsh` 是运行时兼容范围的**单一事实源**
   （0.2.1+ 的 loader 有它时只认它、忽略 `@deepseek-ai/dsh*` peer；0.2.0 无此字段支持时
   回退 peer 校验，所以 `peerDependencies` 里的 dsh 范围仍要保留且自洽）。
-  当前声明 `>=0.2.0-rc.2 <0.3.0`；升级并验证新宿主版本后同步改这里（`semver` 判定用
-  `includePrerelease: true`，0.2.x 预发布都算满足）。`@deepseek-ai/cordis` 不在
-  校验范围（loader 只过滤 `@deepseek-ai/dsh*`），peer 写 `>=4.0.4 <5.0.0` 即可。
+  当前声明 `>=0.2.0-rc.2 <0.4.0`（覆盖 0.2.x 与 0.3.x 含 0.3.0-rc.3 / 0.3.0 正式版）；
+  升级并验证新宿主版本后同步改这里（`semver` 判定用 `includePrerelease: true`，
+  预发布版本都算满足）。`@deepseek-ai/cordis` 不在校验范围（loader 只过滤
+  `@deepseek-ai/dsh*`），peer 写 `>=4.0.4 <5.0.0` 即可；`peerDependencies` 里的
+  `@deepseek-ai/dsh*` 范围同步放宽到 `<0.4.0` 保持自洽。
 - **推送 + 重装优先用脚本**：`bash scripts/push-and-reinstall.sh`（或 `pnpm push:install`，
   默认 desktop/master，`--dry-run` 先看参数与计划）；细节见上文「推送 + 重装（一条命令）」。
   手动兜底通道才是 `plugin_manager` 的 `remove_bundle` + `install_bundle`

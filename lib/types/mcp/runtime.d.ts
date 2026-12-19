@@ -67,8 +67,8 @@ export declare function scanInjectedMcpEntries(ctx: any): InjectedMcpInstance[];
  * 注册 `mcp__<ns>__*`（本机 `dsh-to-figma` 的 `figma`），此时没有实例、没有配置，
  * 前两条路径都看不到它，但它的工具确实在全局视图里。
  *
- * 只读：`ctx.root.get("tools").schemas()`（与 `mcp/loader.ts` 的取数口径一致）；
- * 任何异常静默降级为空数组。
+ * 只读：全局工具视图（0.2.x `schemas()` / 0.3.0 `getAll()`，与 `mcp/loader.ts`
+ * 的取数口径一致）；任何异常静默降级为空数组。
  *
  * @param ctx 宿主插件上下文
  * @param exclude 已被 fiber / loader 条目 / 本插件配置占用的 serverName（不重复合成）

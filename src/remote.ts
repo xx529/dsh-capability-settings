@@ -422,10 +422,13 @@ export async function handleEndpoint(service: PanelRpcService, endpoint: string,
  *
  *   - `ctx.inject(["connection", "webServer"], ...)`：等两端服务就位再挂，
  *     早于 webServer 出现就挂会拿不到服务；
- *   - `connection.requestRejection(req)`：宿主的 Host/Origin 信任检查 + 浏览器
- *     会话认证（未认证 401 / 不受信来源 403）；
- *   - `webServer.register({ kind: "prefix", path: CHANNEL, handler })`：注册
- *     前缀路由。注册生命周期挂在**本插件的 fiber** 上（`ctx.effect`），插件
+ *   - 鉴权：DSH 0.2.x 走 `connection.requestRejection(req)`（Host/Origin 信任检查
+ *     + 浏览器会话认证，未认证 401 / 不受信来源 403）；DSH 0.3.0 已移除
+ *     `requestRejection`，改为 `webServer.register(..., { auth: "required" })` 由
+ *     WebServer 准入并把 `peer` 传给 handler，handler 再校验
+ *     `peer.principal.kind === "owner"`（缺 peer 401 / 非 owner 403）。
+ *   - `webServer.register({ kind: "prefix", path: CHANNEL, handler, auth: "required" })`：
+ *     注册前缀路由。注册生命周期挂在**本插件的 fiber** 上（`ctx.effect`），插件
  *     卸载 / 重载即摘除，不会留下旧 handler。
  *
  * 线上信封与 `dsh-client-connection` 客户端 `rpc.call` 保持一致（见
@@ -445,12 +448,22 @@ export function mountRpcChannel(ctx: any, service: PanelRpcService) {
   const stopInject = ctx.inject(["connection", "webServer"], (hostCtx: any) => {
     const connection = hostCtx.connection;
     const webServer = hostCtx.webServer;
-    if (connection?.requestRejection === undefined || webServer?.register === undefined) {
+    // 0.3.0 的 connection 不再提供 requestRejection，不能再用它当挂载前置条件。
+    if (webServer?.register === undefined) {
       ctx.logger?.warn?.("capability-panel: `connection`/`webServer` unavailable; host RPC channel not mounted");
       return;
     }
+    const authReject = createAuthReject(connection);
     disposeRoute = hostCtx.effect(
-      () => webServer.register({ kind: "prefix", path: CHANNEL, handler: createChannelRoute(connection, handler) }),
+      () =>
+        webServer.register({
+          kind: "prefix",
+          path: CHANNEL,
+          handler: createChannelRoute(authReject, handler),
+          // DSH 0.3.0+ 默认 required；显式声明并在 handler 内校验 owner Peer。
+          // DSH 0.2.x 忽略该字段，由 legacy requestRejection 回退守住认证。
+          auth: "required",
+        }),
       `capability-panel: ${CHANNEL} rpc channel`,
     );
   });
@@ -480,12 +493,41 @@ function endpointFromPath(pathname: string): string | undefined {
 }
 
 /**
+ * 生成通道鉴权闸门（DSH 0.2.x / 0.3.0 兼容）。
+ *
+ * - 0.2.x：`connection.requestRejection(req)` → HTTP 状态码（401/403）或 undefined；
+ * - 0.3.0+：`requestRejection` 已移除，WebServer 已按 `auth: "required"` 完成准入
+ *   并传入 `peer`；这里校验 `peer.principal.kind === "owner"`，缺 peer 返回 401、
+ *   非 owner 返回 403（防御性兜底，直接调用 handler 也安全）。
+ */
+function createAuthReject(connection: any): (req: any, peer?: any) => number | undefined {
+  const legacy =
+    typeof connection?.requestRejection === "function" ? connection.requestRejection.bind(connection) : undefined;
+  return (req: any, peer?: any): number | undefined => {
+    if (legacy !== undefined) {
+      const rejection = legacy(req);
+      if (rejection === undefined || rejection === null) return undefined;
+      return typeof rejection === "number" ? rejection : 403;
+    }
+    if (peer === undefined || peer === null || typeof peer !== "object") return 401;
+    const principal = (peer as { principal?: unknown }).principal;
+    if (principal === null || typeof principal !== "object" || (principal as { kind?: unknown }).kind !== "owner") {
+      return 403;
+    }
+    return undefined;
+  };
+}
+
+/**
  * 组装通道的 node:http 处理函数：先过信任/认证闸门，再把
  * `{ type: "client-request", rpcId, method, payload }` 解成
  * `handler(endpoint, payload)`，最后以 `{ type: "server-response", rpcId, result }`
  * 回写（HTTP 始终 200，业务失败在 result 里表达，与宿主同款语义）。
  */
-function createChannelRoute(connection: any, handler: (endpoint: string, payload: unknown) => Promise<RpcResult>) {
+function createChannelRoute(
+  authReject: (req: any, peer?: any) => number | undefined,
+  handler: (endpoint: string, payload: unknown) => Promise<RpcResult>,
+) {
   /** 写一个 JSON 响应。 */
   const respond = (res: any, body: unknown) => {
     const payload = JSON.stringify(body);
@@ -501,11 +543,12 @@ function createChannelRoute(connection: any, handler: (endpoint: string, payload
       result: { ok: false, error: { code: "gateway/bad-request", message, details: { issues: [] } } },
     });
 
-  return async (req: any, res: any) => {
-    const rejection = connection.requestRejection(req);
-    if (rejection !== undefined) {
-      res.writeHead(rejection);
-      res.end(rejection === 401 ? "unauthorized" : "forbidden");
+  return async (req: any, res: any, peer?: any) => {
+    const rejection = authReject(req, peer);
+    if (rejection !== undefined && rejection !== null) {
+      const status = typeof rejection === "number" ? rejection : 401;
+      res.writeHead(status);
+      res.end(status === 401 ? "unauthorized" : "forbidden");
       return;
     }
 

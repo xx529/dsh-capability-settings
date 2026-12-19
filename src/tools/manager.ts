@@ -5,17 +5,19 @@
  *
  * 关键口径（不得偏离）：
  *
- *   - **枚举源**：全局 `ctx.root.get("tools").schemas()`（继承层）+ live agent 的
- *     **pre-restriction 注册表**（v26.2：桌面 / Web 把核心工具改由 Agent 预设
- *     按会话挂载，全局层看不到）。`restrict` 只能屏蔽继承层名字；agent 自身层
- *     注册的工具标 `agentScoped`；它们实际位于**预设祖先作用域**，agent 作用域
- *     可以 restrict（v28.1）。own-layer 影子名字由重试剔除；`tools.guard` 只作
- *     兜底。
+ *   - **枚举源**：全局工具视图（0.2.x `ctx.root.get("tools").schemas()` / 0.3.0
+ *     `getAll()`，见 `shared/tools-api.ts`）+ live agent 的 **pre-restriction 注册表**
+ *     （v26.2：桌面 / Web 把核心工具改由 Agent 预设按会话挂载，全局层看不到）。
+ *     `restrict` 只能屏蔽继承层名字；agent 自身层注册的工具标 `agentScoped`；它们
+ *     实际位于**预设祖先作用域**，agent 作用域可以 restrict（v28.1）。own-layer
+ *     影子名字由重试剔除；`tools.guard` 只作兜底。
  *     **v29 关键约束**：预设层名字/定义必须取自**施加 deny 之前**的注册表
- *     （`layers` 的 `tools` 表），不能取 `tools.schemas(agent)` —— 后者是 restrict
+ *     （0.2.x / 0.3.0 的 `layers`：`tools` 注册表 + `includes` 里的 `AgentToolRegistry`），
+ *     不能取 `tools.schemas(agent)` / `tools.getAll(agent)` —— 后者是 restrict
  *     之后的投影，会与本管理器自己的 deny 互为因果，在 `tools/change` 微任务链里
- *     以二周期振荡形式无限空转（主线程 100% CPU、UI 冻死）。`view().registrations`
- *     同样被 `admits()` 过滤，也不可用；只有 `knownNames` 是全量，但拿不到定义。
+ *     以二周期振荡形式无限空转（主线程 100% CPU、UI 冻死）。0.2.x 的
+ *     `view().registrations` 同样被 `admits()` 过滤，也不可用；只有 `knownNames`
+ *     是全量，但拿不到定义。
  *   - **一个插件 = 一个开关单元**：关闭 = 对该插件在本会话的全部可继承工具
  *     `tools.restrict({deny})`；deny 名单**每次重算**，持久化只存 `plugin:<unit>`。
  *   - **A4 未识别单元**：可开关、计入分母、不进 Jev 候选。
@@ -73,6 +75,16 @@ import { displayNameOfPackage, legacyUnitOf } from "./attribution/unit-id.js";
 import type { ToolAttribution } from "./attribution/types.js";
 import { createDiagLogger, type DiagLogger } from "./diag.js";
 import { createHostScopeResolver, type HostScopeResolver } from "../shared/host-scope.js";
+import { rootContextOf } from "../shared/context-root.js";
+import {
+  projectToolSchema,
+  readScopedToolSchemas,
+  readToolSchemas,
+  supportsToolSchemas,
+  tryScopedToolSchemas,
+  toolSchemaOrder,
+  type ToolSchemaView,
+} from "../shared/tools-api.js";
 
 /** 结构化 logger 子集（与插件其它模块一致，缺省静默）。 */
 export interface ToolsLogger {
@@ -234,7 +246,7 @@ export interface ToolsManagerDeps {
    * `effective = 会话覆盖 ?? 全局默认`；省略时按「全部启用」处理（旧装配）。
    */
   global?: ToolsGlobalStore;
-  /** 全局 tools 服务访问器（测试注入；缺省 `ctx.root.get("tools") ?? ctx.get("tools")`）。 */
+  /** 全局 tools 服务访问器（测试注入；缺省 root 上下文 `get("tools")`，兼容 Cordis 4.1/4.2）。 */
   globalTools?: () => any;
   /**
    * v21：可见性 + 每工作区默认 + 全局兜底的批量入口
@@ -320,7 +332,7 @@ function truncateCodepoints(text: string, limit: number): string {
  * 归属顺序（方案 §2.1，按序短路）：`mcp__*` → 宿主内建（只读宿主单元）→ 插件
  * 映射 → 未识别。
  *
- * @param access 全局 tools 服务访问器（`() => ctx.root.get("tools")`）
+ * @param access 全局 tools 服务访问器（`() => root 上下文的 get("tools")`）
  */
 function enumerateGlobalTools(
   access: () => any,
@@ -342,16 +354,18 @@ function enumerateGlobalTools(
   } catch (error) {
     return empty([`读取宿主 tools 服务失败：${errMessage(error)}`]);
   }
-  if (toolsService === undefined || toolsService === null || typeof toolsService.schemas !== "function") {
-    return empty(['宿主 tools 服务不可用（ctx.get("tools").schemas 缺失）']);
+  if (toolsService === undefined || toolsService === null || !supportsToolSchemas(toolsService)) {
+    return empty(['宿主 tools 服务不可用（ctx.get("tools").schemas / getAll 缺失）']);
   }
-  let schemas: unknown;
+  let schemas: ToolSchemaView[] | undefined;
   try {
-    schemas = toolsService.schemas();
+    schemas = readToolSchemas(toolsService);
   } catch (error) {
     return empty([`读取全局工具清单失败：${errMessage(error)}`]);
   }
-  if (!Array.isArray(schemas)) return empty(["全局工具清单形状异常（schemas() 未返回数组）"]);
+  if (!Array.isArray(schemas)) {
+    return empty([`全局工具清单形状异常（${toolSchemaOrder(toolsService) ?? "schemas/getAll"}() 未返回数组）`]);
+  }
   // 空白注册表且没有 live agent 预设工具（宿主 tools 服务可能尚未就绪）：给空态原因，
   // 面板显示说明而非"没有插件"。
   const presetSchemas = agentSchemas();
@@ -706,20 +720,15 @@ function diagLayerRestrictions(layer: any): Array<{ deny: number; allow: number 
  * deny 计算；「配置要求关闭的工具是否真的不在工具表里」必须读宿主当前视图，
  * 不能再用枚举结果自证（否则枚举漏项时永远发现不了残留）。
  */
-function visibleToolNames(agentTools: any, scopeKey: any): string[] | undefined {
-  if (typeof agentTools?.schemas !== "function") return undefined;
-  let schemas: unknown;
-  try {
-    // scopeKey 必须是宿主 `dsh-scope` 的 scope key（不是 agent 对象）：
-    // 传对象会让 `chainLayers()` 为空、`view()` 退回 global 且不应用 restrictions。
-    schemas = scopeKey === undefined ? agentTools.schemas() : agentTools.schemas(scopeKey);
-  } catch {
-    return undefined;
-  }
-  if (!Array.isArray(schemas)) return undefined;
+function visibleToolNames(agentTools: any, scopeKey: any, fallbackScope?: any): string[] | undefined {
+  // 0.2.x 走 `schemas(scope?)`，0.3.0 走 `getAll(scope?)`（见 shared/tools-api）。
+  // 0.3.0 的 getAll 接受 Agent 作为 viewing scope，scopeKey 解析失败时用 fallback
+  // 兜底；0.2.x 保持原有严格区分（scopeKey 缺失时退回无参全局视图）。
+  const schemas = tryScopedToolSchemas(agentTools, scopeKey, fallbackScope);
+  if (schemas === undefined) return undefined;
   const names: string[] = [];
   for (const schema of schemas) {
-    const name = (schema as { name?: unknown } | undefined)?.name;
+    const name = schema?.name;
     if (typeof name === "string" && name.length > 0) names.push(name);
   }
   return names;
@@ -728,7 +737,8 @@ function visibleToolNames(agentTools: any, scopeKey: any): string[] | undefined 
 /** 默认的全局 tools 访问器：从 agent 的 scoped ctx 反查 root 视图。 */
 function rootToolsOf(agent: any): any {
   try {
-    return agent?.ctx?.root?.get?.("tools") ?? agent?.ctx?.get?.("tools");
+    const ctx = agent?.ctx;
+    return rootContextOf(ctx)?.get?.("tools") ?? ctx?.get?.("tools");
   } catch {
     return undefined;
   }
@@ -804,66 +814,109 @@ export function applyForAgent(
  * @returns name → 轻量 schema；宿主没有 `layers`（旧外壳）时返回 `undefined`
  *   表示调用方应退回 `schemas(agent)` 兜底。
  */
+function layerToolDefinition(registration: any): any {
+  if (registration === null || typeof registration !== "object") return undefined;
+  // 0.2.x 的层表值可能是 `{ definition }` 包装；0.3.0 的 ToolLayer.tools 直接存
+  // `ToolDefinition`（name/description/parameters 在值对象自身上）。
+  if (registration.definition !== null && typeof registration.definition === "object") return registration.definition;
+  if (typeof registration.name === "string") return registration;
+  return undefined;
+}
+
+/** 收集一层（own 注册 + include 的注册表）里的工具定义（pre-restriction）。 */
+function collectLayerTools(
+  layer: any,
+  scope: any,
+  into: Map<string, { name: string; description?: unknown; parameters?: unknown }>,
+): void {
+  if (layer === null || typeof layer !== "object") return;
+  const local = new Map<string, { name: string; description?: unknown; parameters?: unknown }>();
+  try {
+    for (const [name, registration] of layer.tools?.entries?.() ?? []) {
+      if (typeof name !== "string" || name.length === 0) continue;
+      const definition = layerToolDefinition(registration) ?? {};
+      const projected = projectToolSchema({ ...definition, name });
+      local.set(name, projected as { name: string; description?: unknown; parameters?: unknown });
+    }
+  } catch {
+    /* 表不可读：跳过 own 注册 */
+  }
+  try {
+    const sources = layer.includes?.values?.();
+    if (sources !== undefined) {
+      for (const source of sources) {
+        let raw: unknown;
+        try {
+          raw = scope === undefined ? source?.getAll?.() : source?.getAll?.(scope);
+        } catch {
+          continue;
+        }
+        if (!Array.isArray(raw)) continue;
+        for (const item of raw) {
+          const name = (item as { name?: unknown } | null | undefined)?.name;
+          if (typeof name !== "string" || name.length === 0 || local.has(name)) continue;
+          const projected = projectToolSchema(item);
+          local.set(name, projected as { name: string; description?: unknown; parameters?: unknown });
+        }
+      }
+    }
+  } catch {
+    /* includes 不可读：保留 own 注册结果 */
+  }
+  for (const [name, item] of local) into.set(name, item);
+}
+
 function agentToolSchemasFromView(
   service: any,
   agent: any,
+  scopeKey?: any,
 ): Map<string, { name: string; description?: unknown; parameters?: unknown }> | undefined {
   const layers = service?.layers;
   const canWalkLayers = layers !== null && typeof layers === "object" && typeof layers.chainLayers === "function";
   const out = new Map<string, { name: string; description?: unknown; parameters?: unknown }>();
+  const viewScope = scopeKey !== undefined ? scopeKey : agent;
 
-  // 1) 注册表直读（pre-restriction）：宿主 `layers` 存在时优先。注意真实宿主的
-  //    scope key 是 AgentLoop 实例（`createScope(…, this)`），不是 agent 对象；
-  //    `chainLayers(agent)` 在部分版本上解析不到链，只能拿到 global 层。因此这里
-  //    **不提前 return**，继续用 `view(agent).knownNames` 补名字（见 2）。
+  // 1) 注册表直读（pre-restriction）：宿主 `layers` 存在时优先。
+  //    0.3.0 的 `ctx.tools.layers` 仍是同一形状（global + chainLayers(scope)）：
+  //    - own 注册在 `layer.tools`（0.3.0 值直接是 ToolDefinition）；
+  //    - 按 Agent 状态提供的工具（Web/Plan/Office/Team 等）由插件 include 一个
+  //      `AgentToolRegistry`，条目在 `layer.includes` 的 ToolSource 里，必须靠
+  //      `source.getAll(scope)` 取（`ToolLayer.tools` 看不到它们）。
+  //    注意真实宿主的 scope key 是 AgentLoop/Agent 实例（`createScope(…, this)`），
+  //    不是 agent ctx；`chainLayers(agent)` 在部分旧版本上可能解析不到链，因此
+  //    这里**不提前 return**，旧宿主继续用 `view(agent).knownNames` 补名字（见 2）。
   if (canWalkLayers) {
     try {
-      const registrations = new Map(layers.global?.tools?.entries?.() ?? []);
-      for (const layer of layers.chainLayers(agent)) {
-        const entries = layer?.tools?.entries?.();
-        if (entries === undefined) continue;
-        for (const [name, registration] of entries) registrations.set(name, registration);
-      }
-      for (const [name, registration] of registrations as Map<string, any>) {
-        if (typeof name !== "string" || name.length === 0) continue;
-        const definition = registration?.definition;
-        if (definition === null || typeof definition !== "object") continue;
-        out.set(name, {
-          name,
-          ...(definition.description !== undefined ? { description: definition.description } : {}),
-          ...(definition.parameters !== undefined ? { parameters: definition.parameters } : {}),
-        });
-      }
+      if (layers.global !== undefined) collectLayerTools(layers.global, viewScope, out);
+      for (const layer of layers.chainLayers(viewScope)) collectLayerTools(layer, viewScope, out);
     } catch {
       /* 链解析失败：交给 knownNames 兜底 */
     }
   }
 
-  // 2) `view(agent).knownNames` 是 **restrict 之前**的全量名字集（实测恒定，不随
-  //    deny 变化），且不依赖 scope key——这是预设层工具的主通道。定义用
+  // 2) 旧宿主（0.2.x）：`view(agent).knownNames` 是 **restrict 之前**的全量名字集
+  //    （实测恒定，不随 deny 变化），且不依赖 scope key。定义用
   //    `get(name, agent)` / `registrations` 补；被 deny 的工具取不到定义时只保留
   //    名字（deny 计算只需要名字，`computeDenyNames` 以 candidateNames 为准）。
+  //    0.3.0 已删除 `view()`，跳过本分支。
   if (typeof service?.view === "function") {
     try {
-      const view = service.view(agent);
+      const view = service.view(scopeKey !== undefined ? scopeKey : agent);
       const known: unknown = view?.knownNames;
       if (known instanceof Set) {
         for (const name of known) {
           if (typeof name !== "string" || name.length === 0 || out.has(name)) continue;
           let definition: any;
           try {
-            definition = typeof service.get === "function" ? service.get(name, agent) : undefined;
+            definition = typeof service.get === "function" ? service.get(name, scopeKey !== undefined ? scopeKey : agent) : undefined;
           } catch {
             definition = undefined;
           }
           const registration: any =
             view?.registrations instanceof Map ? (view.registrations as Map<string, any>).get(name) : undefined;
-          const resolved = definition ?? registration?.definition;
-          out.set(name, {
-            name,
-            ...(resolved?.description !== undefined ? { description: resolved.description } : {}),
-            ...(resolved?.parameters !== undefined ? { parameters: resolved.parameters } : {}),
-          });
+          const resolved = definition ?? layerToolDefinition(registration) ?? registration?.definition;
+          const projected = projectToolSchema(resolved ?? {});
+          out.set(name, { ...projected, name } as { name: string; description?: unknown; parameters?: unknown });
         }
         return out;
       }
@@ -890,7 +943,7 @@ export function createToolsManager(ctx: any, deps: ToolsManagerDeps = {}): Tools
   const globalTools = (): any => {
     if (deps.globalTools !== undefined) return deps.globalTools();
     try {
-      return ctx?.root?.get?.("tools") ?? ctx?.get?.("tools");
+      return rootContextOf(ctx)?.get?.("tools") ?? ctx?.get?.("tools");
     } catch {
       return undefined;
     }
@@ -913,12 +966,13 @@ export function createToolsManager(ctx: any, deps: ToolsManagerDeps = {}): Tools
    * 全局 `schemas()` 没有）。这里只做**并集**收集，按名字去重；上限 20 个 agent
    * 防抖，单个 agent 失败不影响其它。
    *
-   * **必须取 restrict 之前的视图（v29 修复）**：`schemas(agent)` 是 restrict
-   * **之后**的投影——本管理器自己施加的 deny 会让被屏蔽的预设工具从结果里消失，
-   * 于是下一次枚举少算这些工具、deny 名单缩小；`sameDenyNames` 短路失效 →
+   * **必须取 restrict 之前的视图（v29 修复）**：`schemas(agent)` / `getAll(agent)` 是
+   * restrict **之后**的投影——本管理器自己施加的 deny 会让被屏蔽的预设工具从结果里
+   * 消失，于是下一次枚举少算这些工具、deny 名单缩小；`sameDenyNames` 短路失效 →
    * 释放 restrict → 工具回流 → deny 变大……在微任务里无限振荡，主线程 100% CPU。
-   * 因此名字/定义一律从 `view(agent).registrations` 取（它只反映注册表 + 作用域
-   * 遮蔽，与限制表无关）；`schemas(agent)` 仅在拿不到 `view()` 的旧宿主上兜底。
+   * 因此名字/定义一律从 `layers`（`tools` + `includes` 的 ToolSource）或旧宿主的
+   * `view(agent).registrations` 取（只反映注册表 + 作用域遮蔽，与限制表无关）；
+   * 可见视图仅在拿不到上述来源的旧外壳上兜底。
    */
   const agentToolSchemas = (): Array<{ name?: unknown; description?: unknown; parameters?: unknown }> => {
     try {
@@ -927,24 +981,25 @@ export function createToolsManager(ctx: any, deps: ToolsManagerDeps = {}): Tools
       if (!Array.isArray(listed) || listed.length === 0) return [];
       const collected = new Map<string, { name?: unknown; description?: unknown; parameters?: unknown }>();
       for (const agent of listed.slice(0, 20)) {
+        const scopeKey = hostScope.scopeOf(agent?.ctx);
         // 优先：pre-restriction 的注册表（不受本管理器自身 deny 影响）。
-        const viaView = agentToolSchemasFromView(service, agent);
+        const viaView = agentToolSchemasFromView(service, agent, scopeKey);
         if (viaView !== undefined) {
           for (const [name, item] of viaView) if (!collected.has(name)) collected.set(name, item);
           continue;
         }
-        // 兜底：旧宿主没有 view()，退回 schemas(agent)。★ 这条路径会因为 restrict
-        // 收窄视图而在「隐藏了预设工具」的会话上振荡，仅用于兼容旧外壳。
-        if (typeof service?.schemas !== "function") continue;
-        let scoped: unknown;
+        // 兜底：拿不到 layers/view 的宿主退回可见视图（0.2.x schemas / 0.3.0 getAll）。
+        // ★ 这条路径会因为 restrict 收窄视图而在「隐藏了预设工具」的会话上振荡，
+        // 仅用于兼容旧外壳。
+        let scoped: ToolSchemaView[] | undefined;
         try {
-          scoped = service.schemas(agent);
+          scoped = readScopedToolSchemas(service, scopeKey, agent);
         } catch {
           continue;
         }
         if (!Array.isArray(scoped)) continue;
         for (const item of scoped) {
-          const name = (item as { name?: unknown } | null | undefined)?.name;
+          const name = item?.name;
           if (typeof name === "string" && name.length > 0 && !collected.has(name)) {
             collected.set(name, item as { name?: unknown; description?: unknown; parameters?: unknown });
           }
@@ -1189,7 +1244,7 @@ export function createToolsManager(ctx: any, deps: ToolsManagerDeps = {}): Tools
     // 宿主 scopeOf(agent.ctx) 取真实 scope key；解析失败才退回无参（global）并标注。
     await hostScope.ready();
     const scopeKey = hostScope.scopeOf(record.agent?.ctx);
-    const visible = visibleToolNames(agentTools, scopeKey);
+    const visible = visibleToolNames(agentTools, scopeKey, record.agent);
     const base = {
       phase: "verify",
       sessionId: record.agent?.id,
@@ -1330,7 +1385,7 @@ export function createToolsManager(ctx: any, deps: ToolsManagerDeps = {}): Tools
       record.appliedDeny = outcome.deny;
     }
     // 提交后仍在可见表里：宿主 restrict 只过滤继承层，scoped 注册保持可见。
-    const after = new Set(visibleToolNames(agentTools, record.agent) ?? []);
+    const after = new Set(visibleToolNames(agentTools, scopeKey, record.agent) ?? []);
     const still = leaking.filter(([name]) => after.has(name));
     diag.log({
       ...base,

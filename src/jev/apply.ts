@@ -128,7 +128,7 @@ export interface JevCapabilityService {
   /**
    * 可选：从全局工具注册表反推某个 MCP server 的工具（name + description）。
    *
-   * 由组合根实现（`ctx.get("tools").schemas()` 过滤 `mcp__<serverName>__*`），
+   * 由组合根实现（全局工具视图 0.2.x `schemas()` / 0.3.0 `getAll()` 过滤 `mcp__<serverName>__*`），
    * 用于把工具清单塞进 rank 的 question，帮助模型判断 server 实际能做什么。
    * 不可用 / 抛错 / 返回空都会被静默降级（能力照常评分，只是没有 tools）。
    */

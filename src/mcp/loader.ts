@@ -37,9 +37,9 @@
  *
  * 三条硬约束（契约规定违反即抛错，抛错绝不能让 session 挂载整体失败）：
  *
- *   - 工具名只能是**全局层当前已注册**的名字：从 `ctx.root.get("tools")
- *     .schemas()`（全局视图，天然不含 scoped 注册）按 `mcp__<serverName>__`
- *     前缀过滤取；空名单直接不调用；
+ *   - 工具名只能是**全局层当前已注册**的名字：从 `ctx.root.get("tools")` 全局
+ *     视图（0.2.x `schemas()` / 0.3.0 `getAll()`，经 `shared/tools-api.ts` 适配；
+ *     天然不含 scoped 注册）按 `mcp__<serverName>__` 前缀过滤取；空名单直接不调用；
  *   - `restrict` 必须由 `agent.ctx` 上的 tools 服务调用（`scopeOf(ctx)` 必须
  *     有值，否则报 "requires a scoped context"）；
  *   - 任何失败（宿主没提供 restrict、名单为空、restrict 抛错）都降级为
@@ -72,6 +72,14 @@ import type { SessionStateStore } from "../session-state.js";
 import type { McpRestrictionView, McpServerEntry, McpStatusView } from "./types.js";
 import { applyRestrictWithRetry, TOOLS_RESTRICT_SCOPED_VISIBLE } from "../tools/restrict.js";
 import { createHostScopeResolver, type HostScopeResolver } from "../shared/host-scope.js";
+import { rootContextOf } from "../shared/context-root.js";
+import {
+  readToolSchemas,
+  supportsToolSchemas,
+  tryScopedToolSchemas,
+  tryToolSchemas,
+  type ToolSchemaView,
+} from "../shared/tools-api.js";
 
 /**
  * 全局层在状态视图里的哨兵 sessionId（不是真实 session）。`*` 不在任何
@@ -604,17 +612,12 @@ export function createMcpLoader(ctx: any, deps: McpLoaderDeps = {}): McpLoader {
    */
   function knownGlobalServerNames(): Set<string> {
     const names = new Set<string>();
-    const tools = ctx.root?.get?.("tools") ?? ctx.get?.("tools");
-    if (typeof tools?.schemas !== "function") return names;
-    let schemas: unknown;
-    try {
-      schemas = tools.schemas();
-    } catch {
-      return names;
-    }
-    if (!Array.isArray(schemas)) return names;
+    const tools = rootContextOf(ctx)?.get?.("tools") ?? ctx?.get?.("tools");
+    // 0.2.x `schemas()` / 0.3.0 `getAll()`（见 shared/tools-api）。
+    const schemas = tryToolSchemas(tools);
+    if (schemas === undefined) return names;
     for (const schema of schemas) {
-      const name = (schema as { name?: unknown } | undefined)?.name;
+      const name = schema?.name;
       if (typeof name !== "string" || !name.startsWith("mcp__")) continue;
       const rest = name.slice("mcp__".length);
       const cut = rest.indexOf("__");
@@ -818,17 +821,17 @@ export function createMcpLoader(ctx: any, deps: McpLoaderDeps = {}): McpLoader {
   /**
    * 取某个 serverName 当前在**全局层**已注册的全部工具名。
    *
-   * 用 `ctx.root` 上的 tools 服务读全局视图：`schemas()` 不传 scope 时返回
-   * 全局层可见的工具（不含任何 scoped 注册），正好满足 restrict 的契约
-   * ——"unknown names / scope-local names fail"。取不到（headless 假 ctx、
-   * 服务缺失）时返回空数组，调用方据此降级。
+   * 用 root 上下文上的 tools 服务读全局视图（0.2.x `schemas()` / 0.3.0
+   * `getAll()` 不传 scope）：返回全局层可见的工具（不含任何 scoped 注册），正好
+   * 满足 restrict 的契约。取不到（headless 假 ctx、服务缺失）时返回空数组，调用方
+   * 据此降级。
    */
   function globalToolNames(serverNames: readonly string[]): string[] {
-    const tools = ctx.root?.get?.("tools") ?? ctx.get?.("tools");
-    if (typeof tools?.schemas !== "function") return [];
-    let schemas: unknown;
+    const tools = rootContextOf(ctx)?.get?.("tools") ?? ctx?.get?.("tools");
+    if (!supportsToolSchemas(tools)) return [];
+    let schemas: ToolSchemaView[] | undefined;
     try {
-      schemas = tools.schemas();
+      schemas = readToolSchemas(tools);
     } catch (error) {
       logger.warn?.(`capability-panel: 读取全局工具清单失败（${errMessage(error)}），本次不调用 restrict`);
       return [];
@@ -837,7 +840,7 @@ export function createMcpLoader(ctx: any, deps: McpLoaderDeps = {}): McpLoader {
     const prefixes = serverNames.map((name) => `mcp__${name}__`);
     const names: string[] = [];
     for (const schema of schemas) {
-      const name = (schema as { name?: unknown } | undefined)?.name;
+      const name = schema?.name;
       if (typeof name === "string" && prefixes.some((prefix) => name.startsWith(prefix))) names.push(name);
     }
     return names;
@@ -920,19 +923,14 @@ export function createMcpLoader(ctx: any, deps: McpLoaderDeps = {}): McpLoader {
   }
 
   /** 读取某 agent 当前**可见**的工具名（restrict 之后；pre-step 复核用）。 */
-  function visibleToolNames(agentTools: any, scopeKey: any): string[] | undefined {
-    if (typeof agentTools?.schemas !== "function") return undefined;
-    let schemas: unknown;
-    try {
-      // scopeKey 必须是宿主 `dsh-scope` 的 scope key（不是 agent 对象）。
-      schemas = scopeKey === undefined ? agentTools.schemas() : agentTools.schemas(scopeKey);
-    } catch {
-      return undefined;
-    }
-    if (!Array.isArray(schemas)) return undefined;
+  function visibleToolNames(agentTools: any, scopeKey: any, fallbackScope?: any): string[] | undefined {
+    // 0.2.x 走 `schemas(scope?)`，0.3.0 走 `getAll(scope?)`；0.3.0 在 scopeKey
+    // 解析失败时用 fallbackScope（agent）兜底（见 shared/tools-api）。
+    const schemas = tryScopedToolSchemas(agentTools, scopeKey, fallbackScope);
+    if (schemas === undefined) return undefined;
     const names: string[] = [];
     for (const schema of schemas) {
-      const name = (schema as { name?: unknown } | undefined)?.name;
+      const name = schema?.name;
       if (typeof name === "string" && name.length > 0) names.push(name);
     }
     return names;
@@ -1017,7 +1015,7 @@ export function createMcpLoader(ctx: any, deps: McpLoaderDeps = {}): McpLoader {
     if (typeof tools?.restrict !== "function") return;
     await hostScope.ready();
     const scopeKey = hostScope.scopeOf(record.agent?.ctx);
-    const visible = visibleToolNames(tools, scopeKey);
+    const visible = visibleToolNames(tools, scopeKey, record.agent);
     if (visible === undefined) return;
     const signature = visible.join("\u0000");
     if (record.verifySignature === signature && record.verifyClean === true) return;
@@ -1054,7 +1052,7 @@ export function createMcpLoader(ctx: any, deps: McpLoaderDeps = {}): McpLoader {
       }
     }
     // 提交后仍在可见表里 ⇒ scoped 注册，restrict 移不走。
-    const after = new Set(visibleToolNames(tools, record.agent) ?? []);
+    const after = new Set(visibleToolNames(tools, scopeKey, record.agent) ?? []);
     const stillServers = new Set<string>();
     for (const name of leaking) {
       if (!after.has(name)) continue;
@@ -1122,17 +1120,11 @@ export function createMcpLoader(ctx: any, deps: McpLoaderDeps = {}): McpLoader {
   function rootSideServerNames(): Set<string> {
     const names = new Set<string>();
     for (const mount of globalMounts) names.add(mount.serverName);
-    const tools = ctx.root?.get?.("tools") ?? ctx.get?.("tools");
-    if (typeof tools?.schemas !== "function") return names;
-    let schemas: unknown;
-    try {
-      schemas = tools.schemas();
-    } catch {
-      return names;
-    }
-    if (!Array.isArray(schemas)) return names;
+    const tools = rootContextOf(ctx)?.get?.("tools") ?? ctx?.get?.("tools");
+    const schemas = tryToolSchemas(tools);
+    if (schemas === undefined) return names;
     for (const schema of schemas) {
-      const name = (schema as { name?: unknown } | undefined)?.name;
+      const name = schema?.name;
       if (typeof name !== "string" || !name.startsWith("mcp__")) continue;
       const rest = name.slice("mcp__".length);
       const cut = rest.indexOf("__");

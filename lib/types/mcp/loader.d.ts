@@ -37,9 +37,9 @@
  *
  * 三条硬约束（契约规定违反即抛错，抛错绝不能让 session 挂载整体失败）：
  *
- *   - 工具名只能是**全局层当前已注册**的名字：从 `ctx.root.get("tools")
- *     .schemas()`（全局视图，天然不含 scoped 注册）按 `mcp__<serverName>__`
- *     前缀过滤取；空名单直接不调用；
+ *   - 工具名只能是**全局层当前已注册**的名字：从 `ctx.root.get("tools")` 全局
+ *     视图（0.2.x `schemas()` / 0.3.0 `getAll()`，经 `shared/tools-api.ts` 适配；
+ *     天然不含 scoped 注册）按 `mcp__<serverName>__` 前缀过滤取；空名单直接不调用；
  *   - `restrict` 必须由 `agent.ctx` 上的 tools 服务调用（`scopeOf(ctx)` 必须
  *     有值，否则报 "requires a scoped context"）；
  *   - 任何失败（宿主没提供 restrict、名单为空、restrict 抛错）都降级为

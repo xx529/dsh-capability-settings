@@ -3,6 +3,86 @@
 本项目遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，
 版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [1.21.1] - 2026-12-19
+
+### 修复
+
+- **修复 DSH 0.3.0-rc.3 隔离验证阻塞项（Cordis 4.2 `ctx.root` 移除与
+  `connection.requestRejection` 移除）**：
+  - 新增 `src/shared/context-root.ts` 的 `rootContextOf(ctx)`：优先读 Cordis 4.2 的
+    `ctx[Symbol.for("cordis.root")]`，无则回退 Cordis 4.1 的 `ctx.root`，两者都不可用
+    时退化为当前 `ctx`（headless / 测试替身）；吞掉 `ctx.root` getter 抛出的
+    `cannot get property "root" without inject`，绝不把取 root 失败抛给宿主。
+  - 替换全仓所有 `ctx.root` / `agent.ctx.root` 访问（`src/mcp/loader.ts` 3 处、
+    `src/tools/manager.ts` 2 处、`src/tools/attribution/resolver.ts`、
+    `src/mcp/runtime.ts` 2 处、`src/index.ts`）：修复 rc3 下 `tools/change` 刷新
+    `rootSideServerNames` 时的 Host 致命异常 `lib/mcp/loader.js:922`（进程退出）。
+  - `/capability-panel` RPC 通道鉴权迁移到 0.3.0 契约：移除以
+    `connection.requestRejection` 存在为前提的挂载门禁；`webServer.register` 传入
+    `auth: "required"`，handler 接收 WebServer 传入的第三参 `peer` 并校验
+    `peer.principal.kind === "owner"`（缺 peer 返回 401、非 owner 返回 403）；
+    0.2.x 仍保留 `connection.requestRejection(req)` 回退（仅在该函数存在时使用）。
+    修复 rc3 下 `/capability-panel` 因未挂载导致所有能力面板 RPC 返回 HTTP 405 的问题。
+
+- **适配 DSH 0.3.0-rc.3（工具注册表 API 变更）**：0.3.0 删除了
+  `ctx.tools.schemas(scope?)` / `view()` / `definitions()`，公开读取接口改为
+  `ctx.tools.getAll(scope?)` / `get(name, scope?)`：
+  - 新增 `src/shared/tools-api.ts` 统一适配 0.2.x（`schemas`）与 0.3.0（`getAll`），
+    并把 `ToolDefinition` 投影为上层使用的 `{name,description,parameters}`（不把
+    `execute` / `output` 带进 RPC/UI）。
+  - Tools 域枚举、`tools.inspect`、工具归属（T0/T1 静态扫描/运行时目录）、MCP 工具
+    发现与限制、MCP 调试名查找、Jev `mcpTools` 全部改走适配层；旧 0.2.x 行为保持不变。
+  - 0.3.0 的 `layers` 注册表直接存 `ToolDefinition`（0.2.x 为 `{definition}` 包装）且
+    按 Agent 提供的工具（Web/Plan/Office/Team 等）放在 `AgentToolRegistry` 的
+    `include` 源里：预设工具采集同时读取 `layer.tools` 与 `layer.includes` 的
+    `source.getAll(scope)`，仍取 restrict 之前的视图，避免 v29 的振荡路径。
+  - pre-step 复核与 MCP 复核改用 `tools.getAll(scope)`；scope key 解析失败时 0.3.0
+    允许以真实 agent 兜底（0.2.x 维持原有 scope 语义）。
+  - `tools.restrict` 失败重试兼容 0.3.0 错误文案（`unknown inherited tool(s)` /
+    `known inherited tools`），旧版 `unknown global tool` 仍支持。
+  - MCP「外部注入实例调试」结果读取兼容 `ToolExecutionResult.value`
+    （`{content, structuredContent?}`），避免 0.3.0 下调试结果丢失 `structuredContent`
+    或 fallback 到模型投影文本。
+
+### 变更
+
+- `engines.dsh` 从 `>=0.2.0-rc.2 <0.3.0` 放宽为 **`>=0.2.0-rc.2 <0.4.0`**（覆盖
+  0.3.0-rc.3 与 0.3.0 正式版；`@deepseek-ai/dsh-*` peer 范围同步放宽到 `<0.4.0`，
+  `react` peer 允许 18/19）。
+- 运行时兜底依赖 `@deepseek-ai/dsh-home-paths`、`@deepseek-ai/dsh-mcp-client` 与
+  `@deepseek-ai/dsh-*` devDependencies 同步到 **0.3.0-rc.3**（精确锁定，避免
+  caret 自动解析到 rc.4）；`@deepseek-ai/cordis` devDependencies 升到 `^4.2.1`。
+- 版本从 `1.21.0` 递增到 `1.21.1`（纯兼容修复、无新增功能，按 semver patch；按仓库
+  惯例随 tag `v1.21.1` 发布）。
+
+### 内部
+
+- 新增 `tests/tools-compat.test.mjs`（5 条：0.2/0.3 投影与作用域读取、`getAll`-only
+  Tools 域列出/详情、Cordis 4.2 throwing `ctx.root` getter 下经 root symbol 取 tools、
+  0.3 预设层直存定义 + include 源采集）；`tests/context-root.test.mjs`（3 条：4.2
+  symbol / 4.1 回退 / 替身退化）；`tests/remote-auth.test.mjs`（2 条：0.3.0
+  `auth:'required'` + owner peer 鉴权，0.2.x `requestRejection` 回退）。
+- 静态核对 DSH 0.3.0-rc.3 包：`@deepseek-ai/dsh-tools@0.3.0-rc.3` 的 `getAll/get`
+  与 `register(tool)` 单参数、无 `schemas/view/definitions`；`layers` 运行时字段与
+  `chainLayers` 仍在；`@deepseek-ai/dsh-app-boot@0.3.0-rc.3` 的兼容判定与 rc.4 相同
+  （`semver.satisfies(..., { includePrerelease: true })`），按该实现复算本包
+  `engines.dsh` 对 0.2.0-rc.2 / 0.2.2-rc.3 / 0.3.0-rc.1 / 0.3.0-rc.3 / 0.3.0 /
+  0.3.1 均通过，无 `engines.dsh` 回退 peer 校验在 0.3.0-rc.3 也通过；相关 rc3 与 rc4
+  包（dsh-tools / dsh-mcp-client / dsh-home-paths / upgrade-guide）逐文件无差异。
+- rc3 真实片段探针（本地仓库安装的 Cordis 4.2.1）：在真实 `Context` 插件子上下文
+  确认 `ctx.root` 抛 `cannot get property "root" without inject`、
+  `ctx[Symbol.for("cordis.root")]` 返回 root、`rootContextOf(ctx) === root`、root 可读
+  `tools`/`registry` 服务；用真实 Cordis 4.2.1 挂载 `mountRpcChannel` 确认无
+  `requestRejection` 时路由仍以 `auth:'required'` 注册，handler 对缺 peer 返回 401
+  `unauthorized`、非 owner 返回 403 `forbidden`、owner 放行进入路由校验。
+- 验证：`pnpm typecheck`（rc3 devDeps）、`pnpm test`（38/38）、`pnpm build`；
+  `node notes/verify/default-restrict-converge.test.mjs`（9/9，旧 0.2.x 假宿主兼容）。
+  统一隔离验证第 2 轮（2026-12-19，临时 Node 24.22.3 + 临时
+  `@deepseek-ai/dsh@0.3.0-rc.3` + 临时 `DSH_HOME`/web profile + 无头 Chromium，未触碰
+  desktop profile）：8 个插件全部通过；本插件复验无 `ctx.root` 致命异常，
+  `/capability-panel` 未认证 401 / owner 200 / 非 owner 403，Skills 6 / Tools 19 /
+  MCP 1 正常显示，MCP 真实发现/限制/调试与 tools 限制路径实测通过。
+
 ## [1.21.0] - 2026-12-14
 
 ### 新增
