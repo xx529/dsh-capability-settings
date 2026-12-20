@@ -566,6 +566,15 @@ skill 文件自己的 frontmatter，由宿主的文件 watcher + 目录重发布
 2. **T1 包扫描（冷启动回填）**：按插件包根扫源码字面量（只读 `.js/.mjs/.cjs`，
    跳 artifacts/test/`.d.ts`/node_modules，单文件/单包/总量限额）——工具名在
    **唯一**一个插件包里出现 → 归该包；多命中不猜（标 ambiguous）。
+   对宿主包（`@deepseek-ai/*`）另扫**定义点 name 字面量**（`defineTool({name})` /
+   `tools.register({name})` / `new PtcToolRegistry(..., {name})`，只在定义调用上下文
+   里识别，不把 UI/文档里的同名提及当定义）：当普通字面量出现在**多个**宿主包、
+   但定义点只落在唯一一个包根时，归到该宿主包（包根去掉 exports 子路径，如
+   `dsh-cua/runtime-group` → `dsh-cua`；`hostInjected` 高置信，`matchedBy=literal`）。
+   仍多候选 → 不猜。这是 v1.21.3 对 rc3 官方运行时注册工具 `cua_run_code`
+   （`@deepseek-ai/dsh-cua` 的 `PtcToolRegistry`）和 `timeline_tasks`
+   （`@deepseek-ai/dsh-timeline` 的 `defineTool`）的归属兜底；旧 v4 缓存缺
+   `definitionNames` 时宿主包补扫一次（additive 字段，缓存版本仍 4）。
    **T1' 宿主 loader 声明（宿主单元兜底）**：宿主包（`@deepseek-ai/*`）的
    loader 条目带 `config.toolName` 时，该名字直接归到这个宿主包（`matchedBy=config`，
    UI「宿主声明」）。用于 T0 挂上之前就注册好的 provider 实例工具，按条目现算、

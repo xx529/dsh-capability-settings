@@ -53,6 +53,16 @@ export interface PackageScanResult {
     mtimeMs: number;
     literals: string[];
     namespaceHints: string[];
+    /**
+     * 工具**定义点**的 name 字面量（`defineTool({name})` / `ctx.tools.register({name})` /
+     * `new PtcToolRegistry(…, {name})`）。
+     *
+     * 普通 literals 把 UI / 文档 / API 目录里的同名提及也算进去；官方工具名往往同时
+     * 出现在别的官方包（聊天视图按名字分图标、typert API 说明…），于是「字面量唯一」
+     * 判不出来。这里只收定义点，供宿主包归属在 literals 多候选时消歧（旧缓存没有
+     * 这个字段，refresh 会为宿主包补扫一次）。
+     */
+    definitionNames?: string[];
 }
 /** 扫描汇总。 */
 export interface ScanReport {
@@ -84,6 +94,17 @@ export declare function extractLiterals(source: string): {
     literals: string[];
     namespaces: string[];
 };
+/**
+ * 提取工具**定义点**的 name（只认定义调用里的 name 字面量，不认 UI / 文档提及）：
+ *   - `defineTool({ name: "x", description: … })`
+ *   - `ctx.tools.register({ name: "x", description: … })`
+ *   - `new PtcToolRegistry(ctx, { name: "x", description: … })`（rc3 dsh-cua 的 cua_run_code）
+ *
+ * name 之后最多 160 字符内必须有另一个工具定义字段（description/parameters/execute…），
+ * 且 name 之前紧邻上述调用点（最多 260 字符上下文）。纯字符串正则、不执行代码；
+ * 误判只会让该名字多一个「定义点候选」——候选不唯一时不猜（仍回落后续层）。
+ */
+export declare function extractDefinitionNames(source: string): string[];
 /**
  * 扫描一个包（异步、限额、让出事件循环）。返回 undefined = 超时/失败。
  */

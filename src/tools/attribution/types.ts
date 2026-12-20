@@ -106,6 +106,8 @@ export interface CachedPackageScan {
   literals: string[];
   /** 命名空间字面量（`mcp__<ns>__` 里出现过的 ns）。 */
   namespaceHints: string[];
+  /** 工具定义点的 name 字面量（additive，v4 旧缓存没有 → 宿主包补扫一次）。 */
+  definitionNames?: string[];
 }
 
 /** 缓存里的运行时归属条目。 */

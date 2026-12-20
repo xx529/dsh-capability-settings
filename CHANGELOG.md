@@ -3,6 +3,50 @@
 本项目遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，
 版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [Unreleased]
+
+### 修复
+
+- **DSH 0.3.0-rc.3 官方运行时注册工具 `cua_run_code` / `timeline_tasks` 显示为「来源未识别 · 低置信」**：
+  - 根因一：T1 的宿主包字面量归属要求 `hostLiteralOwners` 恰好唯一。rc3 的
+    `cua_run_code` 同时被 `@deepseek-ai/dsh-cua`、`dsh-cua/runtime-group`、
+    `dsh-cordis-host-runner`、`dsh-cordis-client-runner`、`dsh-client-ui-chat`、
+    `dsh-client-ui-tool`、`dsh-client-ui-trajectory` 的字面量提及；`timeline_tasks`
+    同时被 `@deepseek-ai/dsh-timeline` 与 `dsh-cordis-client-runner` 的客户端 UI
+    映射提及 → 字面量多候选 → 不进 host literal，回落表/相似度也没有规则 → unknown/low。
+  - 根因二：T0 运行时候选缓存没有这两项；`cua_run_code` 由 `@deepseek-ai/dsh-cua`
+    在 agent scope 通过 `new PtcToolRegistry(consumer, { name: 'cua_run_code' })` +
+    `consumer.effect(() => registry.register(tool))` + `scope.tools.include(source)`
+    注册，T0 的 `knownSchemas()` 只读 unscoped `tools.getAll()`，看不到这层变更。
+    `timeline_tasks` 由 `@deepseek-ai/dsh-timeline` 在根层
+    `ctx.tools.register(defineTool({ name: 'timeline_tasks' }))` 注册（description
+    是读取 `config.taskPrompt` 的 getter；该 getter 不是根因，缓存里已有该字面量）；
+    两者在 runtime 缓存中都没有条目（未被 T0 捕获）。`host-catalog`
+    （`dsh/docs/tool-catalog.md`）只覆盖 `tool-*` 包，无这两行；人工表也无规则。
+  - 方案：扫描新增 **定义点 name 字面量** `definitionNames`（`defineTool({ name })`、
+    `tools.register({ name })`、`new PtcToolRegistry(..., { name })`，只在定义调用
+    上下文中识别，不把 UI/文档里的同名提及当定义）。resolver 在宿主字面量多候选时，
+    仅当「定义点唯一」的候选包根（去掉包 exports 子路径，如
+    `@deepseek-ai/dsh-cua/runtime-group` → `@deepseek-ai/dsh-cua`）存在于 host
+    literal owners 中才采信，仍唯一才归属（`literal` / `high` / `hostInjected:true`，
+    evidence 写明定义点）；仍不唯一 → 保持 unknown，不猜。旧 v4 缓存没有该
+    additive 字段时，宿主包会在后台补扫一次（`needsDefinitionNames`），缓存
+    schema 版本保持 4。
+  - 效果：真实 rc3 缓存副本上 `cua_run_code → @deepseek-ai/dsh-cua`、
+    `timeline_tasks → @deepseek-ai/dsh-timeline`；同类「宿主字面量多候选 + 唯一定义点」
+    的官方工具（如 `read`/`edit`/`write`/`bash`/`team_task_create` 等）也能正确归回
+    宿主包（之前回落相似度时 `team_task_create` 会被误归 `dsh-task-gantt`）。
+  - 版本 `1.21.2` → `1.21.3`（patch）。
+
+### 内部
+
+- `src/tools/attribution/scan.ts` 新增 `extractDefinitionNames()` 与
+  `PackageScanResult.definitionNames`；`resolver.ts` 新增 `hostDefinitionOwners`、
+  `packageBaseOf()` 消歧分支及旧缓存宿主包补扫；`types.ts`/`cache.ts` 的
+  `CachedPackageScan.definitionNames` additive 字段（旧缓存缺失 = undefined）。
+- 新增 `tests/attribution-definition-runtime.test.mjs`（4 条：定义点提取、
+  rc3 真实形状的工具名消歧 + 歧义不猜、无歧义归属、旧 v4 缓存宿主补扫）。
+
 ## [1.21.2] - 2026-12-20
 
 ### 修复

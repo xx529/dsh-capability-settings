@@ -68,6 +68,16 @@ export interface PackageScanResult {
   mtimeMs: number;
   literals: string[];
   namespaceHints: string[];
+  /**
+   * 工具**定义点**的 name 字面量（`defineTool({name})` / `ctx.tools.register({name})` /
+   * `new PtcToolRegistry(…, {name})`）。
+   *
+   * 普通 literals 把 UI / 文档 / API 目录里的同名提及也算进去；官方工具名往往同时
+   * 出现在别的官方包（聊天视图按名字分图标、typert API 说明…），于是「字面量唯一」
+   * 判不出来。这里只收定义点，供宿主包归属在 literals 多候选时消歧（旧缓存没有
+   * 这个字段，refresh 会为宿主包补扫一次）。
+   */
+  definitionNames?: string[];
 }
 
 /** 扫描汇总。 */
@@ -309,6 +319,33 @@ export function extractLiterals(source: string): { literals: string[]; namespace
 }
 
 /**
+ * 提取工具**定义点**的 name（只认定义调用里的 name 字面量，不认 UI / 文档提及）：
+ *   - `defineTool({ name: "x", description: … })`
+ *   - `ctx.tools.register({ name: "x", description: … })`
+ *   - `new PtcToolRegistry(ctx, { name: "x", description: … })`（rc3 dsh-cua 的 cua_run_code）
+ *
+ * name 之后最多 160 字符内必须有另一个工具定义字段（description/parameters/execute…），
+ * 且 name 之前紧邻上述调用点（最多 260 字符上下文）。纯字符串正则、不执行代码；
+ * 误判只会让该名字多一个「定义点候选」——候选不唯一时不猜（仍回落后续层）。
+ */
+export function extractDefinitionNames(source: string): string[] {
+  const names = new Set<string>();
+  const pattern = /\bname\s*:\s*(['"`])([A-Za-z_][A-Za-z0-9_]{2,63})\1\s*,\s*[\s\S]{0,160}?\b(?:description|parameters|execute|guidance|output|host)\s*:/g;
+  let match: RegExpExecArray | null;
+  while ((match = pattern.exec(source)) !== null) {
+    const name = match[2] ?? "";
+    if (name.length === 0) continue;
+    const before = source.slice(Math.max(0, match.index - 260), match.index);
+    const isDefinition =
+      /defineTool\s*\(\s*\{?\s*$/.test(before) ||
+      /(?:\.|\)\s*)register\s*\(\s*\{\s*$/.test(before) ||
+      /new\s+PtcToolRegistry\s*\([^{}]{0,160}\{\s*$/.test(before);
+    if (isDefinition) names.add(name);
+  }
+  return [...names];
+}
+
+/**
  * 扫描一个包（异步、限额、让出事件循环）。返回 undefined = 超时/失败。
  */
 export async function scanPackage(
@@ -320,6 +357,7 @@ export async function scanPackage(
   await collectFiles(root.dir, files, limits.filesPerPackage);
   const literals = new Set<string>();
   const namespaces = new Set<string>();
+  const definitionNames = new Set<string>();
   let bytes = 0;
   for (let index = 0; index < files.length; index += 1) {
     if (Date.now() - startedAt > limits.deadlineMs || bytes > limits.totalBytes) return undefined;
@@ -334,6 +372,7 @@ export async function scanPackage(
       const found = extractLiterals(source);
       for (const literal of found.literals) literals.add(literal);
       for (const namespace of found.namespaces) namespaces.add(namespace);
+      for (const name of extractDefinitionNames(source)) definitionNames.add(name);
     } catch {
       /* 单文件读失败：忽略 */
     }
@@ -343,6 +382,7 @@ export async function scanPackage(
     mtimeMs: root.mtimeMs,
     literals: [...literals],
     namespaceHints: [...namespaces],
+    definitionNames: [...definitionNames],
   };
 }
 

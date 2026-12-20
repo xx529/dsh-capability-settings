@@ -111,6 +111,17 @@ function unknownAttribution(): ToolAttribution {
   return { matchedBy: "unknown", confidence: "low" };
 }
 
+/** 包 id 的 npm 包根（去掉 exports 子路径）：`@deepseek-ai/dsh-cua/runtime-group` → `@deepseek-ai/dsh-cua`。 */
+function packageBaseOf(packageId: string): string {
+  const id = normalizePackageId(packageId);
+  if (id.startsWith("@")) {
+    const parts = id.split("/");
+    return parts.length >= 2 ? `${parts[0]}/${parts[1]}` : id;
+  }
+  const slash = id.indexOf("/");
+  return slash < 0 ? id : id.slice(0, slash);
+}
+
 /** T4：人工表（prefix/exact 旧值保留，保证旧客户端文案不变）。 */
 /** T4 人工表解析（导出给无 resolver 的旧装配/测试用）。 */
 export function tableToolAttribution(toolName: string): ToolAttribution | undefined {
@@ -190,6 +201,11 @@ export function createAttributionResolver(deps: AttributionResolverDeps): Attrib
   const literalOwners = new Map<string, Set<string>>();
   /** 宿主包字面量 → 候选包集合（只用于「宿主注入」只读单元，不参与普通归属）。 */
   const hostLiteralOwners = new Map<string, Set<string>>();
+  /**
+   * 宿主包**定义点** name → 包根集合（`@deepseek-ai/*`，去 exports 子路径）。
+   * 只在 hostLiteralOwners 有多个候选时消歧：官方工具名常被 UI / 文档提到。
+   */
+  const hostDefinitionOwners = new Map<string, Set<string>>();
   /** 命名空间 → 候选包集合（T2）。 */
   const namespaceOwners = new Map<string, Set<string>>();
   /** 宿主包命名空间 → 候选包集合（MCP 视图的来源判定用）。 */
@@ -240,6 +256,7 @@ export function createAttributionResolver(deps: AttributionResolverDeps): Attrib
     namespaceOwners.clear();
     hostLiteralOwners.clear();
     hostNamespaceOwners.clear();
+    hostDefinitionOwners.clear();
     for (const [packageId, result] of packages) {
       // 宿主包单独建索引：它们的工具只用于「宿主注入」只读单元，不能被当成
       // 第三方插件（否则相似度/字面量会误归属到用户插件）。
@@ -261,6 +278,16 @@ export function createAttributionResolver(deps: AttributionResolverDeps): Attrib
           namespaces.set(namespace, owners);
         }
         owners.add(packageId);
+      }
+      if (host) {
+        for (const name of result.definitionNames ?? []) {
+          let owners = hostDefinitionOwners.get(name);
+          if (owners === undefined) {
+            owners = new Set<string>();
+            hostDefinitionOwners.set(name, owners);
+          }
+          owners.add(packageBaseOf(packageId));
+        }
       }
     }
   }
@@ -538,6 +565,7 @@ export function createAttributionResolver(deps: AttributionResolverDeps): Attrib
         mtimeMs: scan.mtimeMs,
         literals: Array.isArray(scan.literals) ? scan.literals : [],
         namespaceHints: Array.isArray(scan.namespaceHints) ? scan.namespaceHints : [],
+        ...(Array.isArray(scan.definitionNames) ? { definitionNames: scan.definitionNames } : {}),
       });
     }
     applyScans(scans);
@@ -637,7 +665,11 @@ export function createAttributionResolver(deps: AttributionResolverDeps): Attrib
       for (const [packageId, root] of discoveredById) {
         const existing = packages.get(packageId);
         if (existing === undefined) continue;
-        if (existing.version !== root.version || existing.mtimeMs !== root.mtimeMs) stalePackages.push(packageId);
+        // 旧缓存没有 definitionNames：宿主包补扫一次（additive，缓存版本不变）。
+        const needsDefinitionNames = isHostOwnedPackage(packageId) && existing.definitionNames === undefined;
+        if (existing.version !== root.version || existing.mtimeMs !== root.mtimeMs || needsDefinitionNames) {
+          stalePackages.push(packageId);
+        }
       }
       // 包卸载：runtime 里由该包归属的条目一并清理（否则卸载/换插件后旧条目残留）。
       const removedRuntime: string[] = [];
@@ -822,6 +854,24 @@ export function createAttributionResolver(deps: AttributionResolverDeps): Attrib
         pattern: toolName,
         hostInjected: true,
       };
+    }
+    // 宿主包字面量多候选（官方工具名也出现在别的官方包 UI / 文档 / API 目录里）：
+    // 只收「在定义点声明了这个名字」的包根，唯一才采信；仍不唯一 → 不猜。
+    if (hostOwners !== undefined && hostOwners.size > 1) {
+      const defined = hostDefinitionOwners.get(toolName);
+      const only = defined !== undefined && defined.size === 1 ? [...defined][0] : undefined;
+      if (only !== undefined && [...hostOwners].some((owner) => packageBaseOf(owner) === only)) {
+        counters.literalHits += 1;
+        return {
+          packageId: only,
+          display: displayNameOfPackage(only),
+          matchedBy: "literal",
+          confidence: "high",
+          pattern: toolName,
+          evidence: "宿主包定义点（defineTool/register/PtcToolRegistry）唯一",
+          hostInjected: true,
+        };
+      }
     }
     if (table !== undefined) {
       counters.tableHits += 1;

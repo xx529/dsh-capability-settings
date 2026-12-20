@@ -93,11 +93,16 @@ function sanitizePackage(raw: unknown): CachedPackageScan | undefined {
   const namespaceHints = Array.isArray(value.namespaceHints)
     ? value.namespaceHints.filter((item): item is string => typeof item === "string").slice(0, 500)
     : [];
+  // additive 字段（v4 旧缓存没有）：保留 undefined 让 resolver 知道要补扫宿主包。
+  const definitionNames = Array.isArray(value.definitionNames)
+    ? value.definitionNames.filter((item): item is string => typeof item === "string").slice(0, 50000)
+    : undefined;
   return {
     version: typeof value.version === "string" ? value.version : "unknown",
     mtimeMs: typeof value.mtimeMs === "number" && Number.isFinite(value.mtimeMs) ? Math.trunc(value.mtimeMs) : 0,
     literals,
     namespaceHints,
+    ...(definitionNames !== undefined ? { definitionNames } : {}),
   };
 }
 
