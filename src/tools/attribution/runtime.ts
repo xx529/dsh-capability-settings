@@ -351,20 +351,41 @@ export function createRuntimeAttributor(deps: RuntimeAttributorDeps): RuntimeAtt
     return { packageId, hostInjected: false };
   }
 
-  /** 本次注册方（身份优先；兜底取注册栈最后一个第三方帧并跳过拦截器）。 */
+  /**
+   * 本次注册方（身份优先；兜底取注册栈最后一个第三方帧并跳过拦截器）。
+   *
+   * 关键校验（v1.21.2）：`internal/get` 身份是「本宏任务最近一次访问 tools」，
+   * 一次批量注册多个工具的插件（如 dsh-commander 10 个 commander_*，先缓存
+   * `tools` 引用再循环注册）只有第一次注册能看到自己的身份；第一次注册的
+   * `tools/change` 同步通知里，别的插件监听器（dsh-trace-inspect/desc-inject）
+   * 读一次 tools 就会把 `access` 覆盖成监听方，后续几次注册就会误记到监听方
+   * 名下。因此这里用**注册调用栈**交叉校验：当 `access` 包不在当前注册栈里
+   * 时，说明身份被别处访问覆盖（监听器读完就返回，注册栈里只有真正的注册方），
+   * 以注册栈最后一个第三方帧为准（medium / register-stack）。
+   */
   function resolveOwner(): { packageId: string; confidence: "high" | "medium"; signal: RuntimeSignal; hostInjected: boolean } | undefined {
     const stack = captureStack();
+    const candidates = packagesInStack(stack, selfPackage, deps.packageOfPath);
     if (access !== undefined) {
       const identity = identityPackage(access);
       if (identity === undefined) return undefined;
       const { packageId } = identity;
-      ownerSeen.add(packageId);
-      // 交叉校验：注册栈里排在拦截器位置的包（只在身份可信时才敢判定）。
-      const interceptorCandidate = packagesInStack(stack, selfPackage, deps.packageOfPath)[0];
-      if (interceptorCandidate !== undefined && interceptorCandidate !== packageId) noteDisagreement(interceptorCandidate);
-      return { packageId, confidence: "high", signal: "access", hostInjected: identity.hostInjected };
+      if (candidates.length === 0 || candidates.includes(packageId)) {
+        ownerSeen.add(packageId);
+        // 交叉校验：注册栈里排在身份包之前的包（更靠近 registry）= 拦截器候选。
+        for (const candidate of candidates) {
+          if (candidate === packageId) break;
+          noteDisagreement(candidate);
+        }
+        return { packageId, confidence: "high", signal: "access", hostInjected: identity.hostInjected };
+      }
+      // access 身份不在注册栈里：本宏任务里另有访问方覆盖了身份（典型是上一个
+      // tools/change 监听器读了 tools）。注册栈最后一个第三方帧才是真实注册方。
+      const fallback = candidates[candidates.length - 1];
+      if (fallback === undefined || isInterceptor(fallback)) return undefined;
+      ownerSeen.add(fallback);
+      return { packageId: fallback, confidence: "medium", signal: "register-stack", hostInjected: false };
     }
-    const candidates = packagesInStack(stack, selfPackage, deps.packageOfPath);
     const fallback = candidates[candidates.length - 1];
     if (fallback === undefined || isInterceptor(fallback)) return undefined;
     return { packageId: fallback, confidence: "medium", signal: "register-stack", hostInjected: false };
@@ -374,8 +395,6 @@ export function createRuntimeAttributor(deps: RuntimeAttributorDeps): RuntimeAtt
   function capture(): void {
     if (disabled || disposed || !attached) return;
     try {
-      // 诊断：注册时最近一次 `internal/get` 的 reader fiber（幂等，不影响归属）。
-      const reader = access?.fiber;
       const schemas = schemasNow();
       if (schemas.length === 0) return;
       const next = new Map<string, string>();
@@ -396,6 +415,9 @@ export function createRuntimeAttributor(deps: RuntimeAttributorDeps): RuntimeAtt
       if (changed.length === 0 || baselineEmpty) return;
       const owner = resolveOwner();
       if (owner === undefined) return;
+      // 诊断：注册时最近一次 `internal/get` 的 reader fiber。以注册栈兜底时该
+      // access 已被监听方（如 desc-inject）覆盖，不再当作本次注册的 reader。
+      const reader = owner.signal === "access" ? access?.fiber : undefined;
       const tools: string[] = [];
       const namespaces: string[] = [];
       for (const name of changed) {

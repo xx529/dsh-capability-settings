@@ -95,15 +95,19 @@ export interface CachedRuntimeAttribution {
     at: number;
     /** 信号置信度（v2 起写入；旧条目缺省视为 high）。 */
     confidence?: AttributionConfidence;
+    /** 诊断：捕获时的 reader fiber 名（可缺失）。 */
+    reader?: string;
 }
 /**
- * 缓存文件 v3 形状（`<dshHome>/.../tool-attribution.json`）。
+ * 缓存文件 v4 形状（`<dshHome>/.../tool-attribution.json`）。
  *
- * < v3 迁移：**保留** `packages` 扫描结果；v1 的 `runtime` 全丢，v2 只丢弃与人工表
- * 冲突的条目（与人工表一致/无表规则的保留）；`interceptors` 不跨版本复用。
+ * < v4 迁移：**保留** `packages` 扫描结果；v1 的 `runtime` 全丢，v2 只丢弃与
+ * 人工表冲突的条目，**v3 的 `runtime` 全丢**（v3 条目可能来自被监听方覆盖的
+ * 过期调用方身份，如 commander_* 被记到 dsh-trace-inspect）；`interceptors`
+ * 不跨版本复用。v4 起 `runtime` 只由修复后的 T0 写入。
  */
 export interface ToolAttributionCacheFile {
-    version: 3;
+    version: 4;
     generatedAt: number;
     /** 宿主版本指纹（`@deepseek-ai/dsh-tools` 的 package version；探测不到为 "unknown"）。 */
     hostVersion: string;
@@ -127,7 +131,13 @@ export interface ToolAttributionCacheFile {
  * `tools/change` 监听顺序污染（本机 `dsh-trace-inspect/desc-inject` 在监听里
  * 读 tools 服务，导致 `rw_*` 被记到 trace-inspect 名下）；`packages` 扫描结果
  * 继续复用，省一次全量扫描。
+ *
+ * v4：丢弃 <4 中 v3 的 `runtime` / `interceptors`。v3 只修正了 prepend 顺序，
+ * 但插件一次批量注册多个工具（如 dsh-commander 10 个 commander_*）时，第一次
+ * 捕获之后监听方（trace-inspect desc-inject）读 tools 会覆盖「本宏任务最近一次
+ * 访问」身份，后续几次注册仍会记到监听方名下；且旧缓存跨插件升级不失效。
+ * v4 迁移保留 `packages`（随后按 version/mtime 重扫变化包），runtime 重新学习。
  */
-export declare const TOOL_ATTRIBUTION_CACHE_VERSION = 3;
+export declare const TOOL_ATTRIBUTION_CACHE_VERSION = 4;
 /** 缓存文件名。 */
 export declare const TOOL_ATTRIBUTION_CACHE_FILE = "tool-attribution.json";

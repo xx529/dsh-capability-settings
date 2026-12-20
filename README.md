@@ -81,7 +81,7 @@ Skills / MCP / Tools（Tools 以插件为单元），一次请求批量打 0–1
 | 会话级能力开关（Skills / MCP / Tools 三域 + 派生继承设置，按 sessionId） | `<dshHome>/dsh-capability-settings/session-capabilities.json`（`version: 1`，记录内 `skills` / `mcp` / `tools` / `deriveMode` / `derivedMode` / `derivedFrom` / `derivedAt` / `derivedDynamic`） | — |
 | **Prompt** 策略层（v23：全局可见范围 + 每工作区默认 + 项目级默认 + 会话首屏显式选择） | `<dshHome>/dsh-capability-settings/prompt-policy.json`（`{"version":1,"visibility":{"user-global|agents-global":{...}},"projects":{"<项目根>":{"defaults":{"<文件绝对路径>":false}}},"sessions":{"<sessionId>":{"selected":[…],"cwd"}}}`；目录 `700` / 文件 `600`、原子写 + 文件锁；损坏降级为空策略） | — |
 | **Prompt** 会话冻结清单（首轮注入后只读） | `<dshHome>/dsh-capability-settings/prompt-manifests.json`（`{version,sessions:{<sessionId>:{at,cwd,files[{path,displayPath,order,bytes,digest}],omitted,truncated,text}}}`；会话首轮写一次，之后不再变化） | — |
-| Tools 归属扫描缓存（自动发现） | `<dshHome>/dsh-capability-settings/tool-attribution.json`（`version: 1`；包名+version+mtime+宿主版本失效；目录 `700` / 文件 `600`、原子写 + 锁；损坏自动重建） | — |
+| Tools 归属扫描缓存（自动发现） | `<dshHome>/dsh-capability-settings/tool-attribution.json`（`version: 4`；包名+version+mtime+宿主版本失效，卸载/升级会自动清理或重扫；目录 `700` / 文件 `600`、原子写 + 锁；损坏自动重建；旧版污染 runtime 迁移时丢弃） | — |
 | Tools **全局默认**（能力面板 Tools 页开关；所有会话 / 新会话） | 新写入：`capability-global-overrides.json` 的 `tools` 名单（v21）；旧文件 `<dshHome>/dsh-capability-settings/tools-global.json`（`{"version":1,"disabled":["<unit>",…]}`）**只读合并**，缺省 = 全部启用 | — |
 | 全局 MCP 服务器 | `~/.agents/mcp.json` | `~/.dsh` → `~/.claude` |
 | Skills（项目/全局） | `.agents/skills`、`~/.agents/skills` | `.dsh/skills`（可写）、`.claude/skills`（只读展示） |
@@ -611,6 +611,16 @@ skill 文件自己的 frontmatter，由宿主的文件 watcher + 目录重发布
 > 旧缓存里与人工表不一致的条目不会生效，面板标「与人工映射冲突」并以人工表
 > 为准；未知插件（人工表没有规则）仍按运行时捕获学习。缓存 v2 → v3 迁移只丢弃
 > 与人工表冲突的 runtime 条目，其余保留。
+>
+> **批量注册与缓存演进（v1.21.2）**：一次拿 `tools` 引用再循环注册多个工具的插件
+> （如 `dsh-commander` 的 10 个 `commander_*`）只有第一次注册带着自己的
+> `internal/get` 身份；第一次 `tools/change` 里监听方（如
+> `dsh-trace-inspect/desc-inject`）读一次 tools 就会覆盖「最近一次访问」身份，
+> 后续注册被误记到监听方。现在会用注册调用栈交叉校验：身份包不在当前注册栈
+> 里时以注册栈最后一个第三方帧为准（`medium`/`register-stack`）。缓存 v3 → v4
+> 迁移丢弃全部旧 runtime 与 interceptors（保留 packages，随后按 version/mtime
+> 重扫变化包），磁盘立即重写 v4；插件升级（version/mtime 变化）触发重扫，卸载
+> （loader 条目消失）清掉对应包与 runtime 条目。
 
 **归属是启发式**：宿主工具注册表只有 `name / description / parameters`，**没有
 "哪个插件注入"的字段**（`tools.register` 不接受来源参数），所以 Tools 按已知命名

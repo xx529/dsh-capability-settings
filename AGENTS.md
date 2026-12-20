@@ -411,6 +411,7 @@ RPC 返回形状有硬约束（见 `src/remote.ts` 文件头）：传输层恒�
   启动日志会打印带 token 的 `dsh web: http://127.0.0.1:<port>/?token=…`，再用
   Playwright（`notes/verify/live-gui-*.mjs`）复核。0.2.2-rc.1 下的复核结论与
   命令见 CHANGELOG `[1.16.0]`。
+- **T0 归属调用栈交叉校验**：`internal/get` 身份只在身份包出现在本次注册调用栈里（或栈里无第三方包）时采信；批量注册被监听方覆盖身份时退回注册栈最后一个第三方帧（medium/register-stack）。缓存 v4 迁移丢弃 v1/v3 runtime（v2 只留与人工表不冲突项），保留 packages 并按 version/mtime 重扫；loader 条目消失的包会清出 packages + runtime。改动前先看 `src/tools/attribution/{runtime,resolver,cache}.ts`。
 - **宿主兼容版本声明**：`package.json` 的 `engines.dsh` 是运行时兼容范围的**单一事实源**
   （0.2.1+ 的 loader 有它时只认它、忽略 `@deepseek-ai/dsh*` peer；0.2.0 无此字段支持时
   回退 peer 校验，所以 `peerDependencies` 里的 dsh 范围仍要保留且自洽）。

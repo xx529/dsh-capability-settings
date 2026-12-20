@@ -993,7 +993,12 @@ export function createToolsManager(ctx: any, deps: ToolsManagerDeps = {}): Tools
         // 仅用于兼容旧外壳。
         let scoped: ToolSchemaView[] | undefined;
         try {
-          scoped = readScopedToolSchemas(service, scopeKey, agent);
+          // 0.2.x 预设采集一直是 `schemas(agent)`（agent 作为 scope 传参）；0.3.0
+          // `getAll(scope)` 需要 scope key，解析不到时用 agent 兜底。
+          scoped =
+            typeof service?.schemas === "function"
+              ? readToolSchemas(service, agent)
+              : readScopedToolSchemas(service, scopeKey, agent);
         } catch {
           continue;
         }

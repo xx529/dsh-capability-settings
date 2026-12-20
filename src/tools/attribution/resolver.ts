@@ -556,6 +556,7 @@ export function createAttributionResolver(deps: AttributionResolverDeps): Attrib
         at: typeof entry.at === "number" ? entry.at : 0,
         confidence: entry.confidence === "medium" ? "medium" : "high",
         ...(isHostOwnedPackage(entry.package) ? { hostInjected: true } : {}),
+        ...(typeof entry.reader === "string" && entry.reader.length > 0 ? { reader: entry.reader } : {}),
       });
     }
   }
@@ -614,7 +615,61 @@ export function createAttributionResolver(deps: AttributionResolverDeps): Attrib
       }
       await rebuildDirMap(allRoots);
       rebuildFiberMap();
-      const targets = force ? allRoots : allRoots.filter((root) => !packages.has(normalizePackageId(root.packageId)));
+      // 包失效判定（设计 §8）：`packages` 缓存条目按「包名 + version + mtimeMs」
+      // 失效。插件升级（version 变）/ 重装/替换（目录 mtime 变）必须重扫，否则
+      // literal 索引与相似度都留在旧版本上（旧缓存甚至会把已移除工具的名字
+      // 继续算到原插件名下）。
+      const discoveredById = new Map<string, PackageRoot>();
+      for (const root of allRoots) {
+        const packageId = normalizePackageId(root.packageId);
+        if (packageId.length > 0 && !discoveredById.has(packageId)) discoveredById.set(packageId, root);
+      }
+      /** 当前 loader 条目里不再存在的包：清出内存与缓存（插件卸载/禁用/移除）。 */
+      const removedPackages: string[] = [];
+      // 仅当本次发现至少解析出一个包根时才做「卸载清理」：loader / pluginPackages
+      // 暂时不可用或测试假 ctx 未提供包时，不能把缓存里的包全当卸载删除。
+      if (discoveredById.size > 0) {
+        for (const packageId of [...packages.keys()]) {
+          if (!discoveredById.has(packageId)) removedPackages.push(packageId);
+        }
+      }
+      const stalePackages: string[] = [];
+      for (const [packageId, root] of discoveredById) {
+        const existing = packages.get(packageId);
+        if (existing === undefined) continue;
+        if (existing.version !== root.version || existing.mtimeMs !== root.mtimeMs) stalePackages.push(packageId);
+      }
+      // 包卸载：runtime 里由该包归属的条目一并清理（否则卸载/换插件后旧条目残留）。
+      const removedRuntime: string[] = [];
+      if (removedPackages.length > 0) {
+        const removedSet = new Set(removedPackages);
+        for (const [tool, entry] of runtime) {
+          if (removedSet.has(normalizePackageId(entry.package))) removedRuntime.push(tool);
+        }
+      }
+      if (removedPackages.length > 0 || removedRuntime.length > 0) {
+        for (const packageId of removedPackages) packages.delete(packageId);
+        for (const tool of removedRuntime) runtime.delete(tool);
+        applyScans(new Map(packages));
+        if (cache !== undefined) {
+          await cache.save({
+            ...(removedPackages.length > 0 ? { removePackages: removedPackages } : {}),
+            ...(removedRuntime.length > 0 ? { removeRuntime: removedRuntime } : {}),
+          });
+        }
+      }
+      const rescan = new Set<string>(stalePackages);
+      if (stalePackages.length > 0) {
+        // 升级/替换：旧版本 literal 可能已被新版本移除 —— 先删掉再以新扫描结果重建。
+        for (const packageId of stalePackages) packages.delete(packageId);
+        applyScans(new Map(packages));
+      }
+      const targets = force
+        ? allRoots
+        : allRoots.filter((root) => {
+            const packageId = normalizePackageId(root.packageId);
+            return !packages.has(packageId) || rescan.has(packageId);
+          });
       if (targets.length === 0) {
         scanDone = true;
         settling = false;
@@ -628,11 +683,13 @@ export function createAttributionResolver(deps: AttributionResolverDeps): Attrib
         failures += 1;
         lastFailure = `${packageId}: ${reason}`;
       }
-      if (report.packages.size > 0 && cache !== undefined) {
+      if ((report.packages.size > 0 || stalePackages.length > 0) && cache !== undefined) {
         const packagesUpdate: Record<string, PackageScanResult> = {};
         for (const [packageId, result] of report.packages) packagesUpdate[packageId] = result;
+        const failedStale = stalePackages.filter((packageId) => !report.packages.has(packageId));
         await cache.save({
           packages: packagesUpdate,
+          ...(failedStale.length > 0 ? { removePackages: failedStale } : {}),
           ...(Object.keys(report.failures).length > 0
             ? {
                 failures: Object.fromEntries(

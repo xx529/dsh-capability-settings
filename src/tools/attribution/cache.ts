@@ -2,12 +2,12 @@
  * 归属扫描缓存 `<dshHome>/dsh-capability-settings/tool-attribution.json`（D7/§8）。
  *
  * 契约：
- *   - `version: 3`；`hostVersion` / `selfPackage` 作为整体失效键；
- *   - **< v3 迁移**：保留 `packages` 扫描结果（省一次全量重扫）；`v1` 的
- *     `runtime` 全丢（`dsh-context` 包装 `register` 污染）；`v2` 的 `runtime`
- *     逐条校验——与人工表冲突的条目视为被监听拦截器污染（本机
- *     `dsh-trace-inspect/desc-inject`）丢弃，不冲突的保留；`interceptors` 不跨
- *     版本复用；
+ *   - `version: 4`；`hostVersion` / `selfPackage` 作为整体失效键；
+ *   - **< v4 迁移**：保留 `packages` 扫描结果（随后按 version/mtime 重扫变化包）；
+ *     `v1` 的 `runtime` 全丢（`dsh-context` 包装 `register` 污染）；`v2` 的
+ *     `runtime` 逐条校验——与人工表冲突的条目丢弃；**`v3` 的 `runtime` 全丢**
+ *     （批量注册时监听方读 tools 覆盖身份，commander_* 会被记到 trace-inspect）；
+ *     `interceptors` 不跨版本复用；
  *   - 单包失效键 = 包名 + version + mtimeMs（宿主版本变化时整份失效）；
  *   - 原子写（0600 / 目录 0700）+ `withFileLock` 锁内**读盘合并**（多实例/多次
  *     写入不丢别人的包结果）+ 进程内串行队列；
@@ -68,6 +68,10 @@ export interface CacheUpdate {
   interceptors?: string[];
   /** 是否**替换** packages（默认合并）。 */
   replacePackages?: boolean;
+  /** 要移除的包扫描条目（插件卸载 / 不再出现在 loader 条目时清理）。 */
+  removePackages?: string[];
+  /** 要移除的 runtime 条目（插件卸载后清理其归属）。 */
+  removeRuntime?: string[];
 }
 
 /** 缓存构造依赖。 */
@@ -119,11 +123,13 @@ function sanitizeInterceptors(raw: unknown): string[] {
  */
 function sanitizeCache(raw: Record<string, unknown>, deps: AttributionCacheDeps): ToolAttributionCacheFile | undefined {
   const rawVersion = typeof raw.version === "number" ? raw.version : undefined;
-  const legacy = rawVersion === 1 || rawVersion === 2;
+  const legacy = rawVersion === 1 || rawVersion === 2 || rawVersion === 3;
   if (rawVersion !== TOOL_ATTRIBUTION_CACHE_VERSION && !legacy) return undefined;
-  /** 旧版 runtime 需要逐条校验（v1 全丢；v2 只丢与人工表冲突的污染项）。 */
-  const filterRuntime = rawVersion !== undefined && rawVersion < TOOL_ATTRIBUTION_CACHE_VERSION;
-  const dropV1Runtime = rawVersion === 1;
+  /** 旧版 runtime 是否整体不可信（v1/v3 全丢；v2 只丢与人工表冲突的污染项）。 */
+  const oldRuntime = rawVersion !== undefined && rawVersion < TOOL_ATTRIBUTION_CACHE_VERSION;
+  const filterRuntime = oldRuntime;
+  /** v3 的 runtime 也可能被监听方覆盖身份（批量注册），整段丢弃；interceptors 同样不跨版本。 */
+  const dropAllRuntime = rawVersion === 1 || rawVersion === 3;
   if (typeof raw.selfPackage === "string" && raw.selfPackage !== SELF_PACKAGE) return undefined;
   const hostVersion = typeof raw.hostVersion === "string" ? raw.hostVersion : "unknown";
   if (hostVersion !== "unknown" && deps.hostVersion !== "unknown" && hostVersion !== deps.hostVersion) return undefined;
@@ -135,7 +141,7 @@ function sanitizeCache(raw: Record<string, unknown>, deps: AttributionCacheDeps)
   }
   const runtime: ToolAttributionCacheFile["runtime"] = {};
   const rawRuntime =
-    !dropV1Runtime && raw.runtime !== null && typeof raw.runtime === "object"
+    !dropAllRuntime && raw.runtime !== null && typeof raw.runtime === "object"
       ? (raw.runtime as Record<string, unknown>)
       : {};
   for (const [tool, value] of Object.entries(rawRuntime)) {
@@ -145,8 +151,9 @@ function sanitizeCache(raw: Record<string, unknown>, deps: AttributionCacheDeps)
     const entry = value as Record<string, unknown>;
     if (typeof entry.package !== "string" || entry.package.length === 0) continue;
     // 旧版 runtime 与人工表冲突 ⇒ 视为被拦截器污染，丢弃；不冲突（含人工表
-    // 没有规则的新插件）保留，避免每次升级丢掉已学到的归属。
-    if (filterRuntime) {
+    // 没有规则的新插件）保留，避免每次升级丢掉已学到的归属。v3 起整段丢弃由
+    // dropAllRuntime 控制（上面的 rawRuntime 已为空）。
+    if (filterRuntime && rawVersion === 2) {
       const rule = attributeTool(tool);
       const tablePackage = rule?.packageName ?? rule?.display;
       if (tablePackage !== undefined && tablePackage.toLowerCase() !== entry.package.toLowerCase()) continue;
@@ -156,6 +163,7 @@ function sanitizeCache(raw: Record<string, unknown>, deps: AttributionCacheDeps)
       package: entry.package,
       at: typeof entry.at === "number" ? entry.at : 0,
       confidence,
+      ...(typeof entry.reader === "string" && entry.reader.length > 0 ? { reader: entry.reader } : {}),
     };
   }
   const failures: ToolAttributionCacheFile["failures"] = {};
@@ -194,7 +202,21 @@ export function createAttributionCache(deps: AttributionCacheDeps): AttributionC
       try {
         const raw = await readJsonDocument(filePath, "tool attribution cache");
         if (raw === undefined) return undefined;
-        return sanitizeCache(raw, deps);
+        const rawVersion = typeof raw.version === "number" ? raw.version : undefined;
+        const sanitized = sanitizeCache(raw, deps);
+        // 旧版本缓存（迁移后仍被接受）立即按当前版本重写一次：否则 v1/v2/v3 的
+        // 污染 runtime 虽在内存被丢弃，磁盘上仍保留旧版本，下次启动又要重放一次
+        // 迁移；也避免此后只做增量 save 时把旧字段形态带入新版本。
+        if (sanitized !== undefined && rawVersion !== TOOL_ATTRIBUTION_CACHE_VERSION) {
+          // 直接原子写回当前版本（不走合并路径：迁移结果就是要落盘的整份内容）。
+          const dir = join(resolveDshHome(deps.dshHome), SESSION_STATE_DIR_NAME);
+          await mkdir(dir, { recursive: true, mode: DIR_MODE });
+          await chmod(dir, DIR_MODE).catch(() => undefined);
+          await atomicWriteText(filePath, `${JSON.stringify({ ...sanitized, generatedAt: now() }, null, 2)}\n`, "tool-attribution", {
+            mode: FILE_MODE,
+          });
+        }
+        return sanitized;
       } catch (error) {
         logger?.warn?.(`capability-panel: 归属缓存损坏，按空缓存重建（${errMessage(error)}）`);
         return undefined;
@@ -214,9 +236,20 @@ export function createAttributionCache(deps: AttributionCacheDeps): AttributionC
               disk = undefined;
             }
             const packages = update.replacePackages === true ? {} : { ...(disk?.packages ?? {}) };
+            for (const packageId of update.removePackages ?? []) {
+              const normalized = typeof packageId === "string" ? packageId.trim().toLowerCase() : "";
+              if (normalized.length === 0) continue;
+              delete packages[normalized];
+              for (const key of Object.keys(packages)) {
+                if (key.toLowerCase() === normalized) delete packages[key];
+              }
+            }
             Object.assign(packages, update.packages ?? {});
             // runtime：按 `at` 取更新，最多保留 500 条。
             const runtime: ToolAttributionCacheFile["runtime"] = update.replacePackages === true ? {} : { ...(disk?.runtime ?? {}) };
+            for (const tool of update.removeRuntime ?? []) {
+              if (typeof tool === "string" && tool.length > 0) delete runtime[tool];
+            }
             for (const [tool, entry] of Object.entries(update.runtime ?? {})) {
               const previous = runtime[tool];
               if (previous === undefined || entry.at >= previous.at) runtime[tool] = entry;

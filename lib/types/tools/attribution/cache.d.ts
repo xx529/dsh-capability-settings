@@ -2,12 +2,12 @@
  * 归属扫描缓存 `<dshHome>/dsh-capability-settings/tool-attribution.json`（D7/§8）。
  *
  * 契约：
- *   - `version: 3`；`hostVersion` / `selfPackage` 作为整体失效键；
- *   - **< v3 迁移**：保留 `packages` 扫描结果（省一次全量重扫）；`v1` 的
- *     `runtime` 全丢（`dsh-context` 包装 `register` 污染）；`v2` 的 `runtime`
- *     逐条校验——与人工表冲突的条目视为被监听拦截器污染（本机
- *     `dsh-trace-inspect/desc-inject`）丢弃，不冲突的保留；`interceptors` 不跨
- *     版本复用；
+ *   - `version: 4`；`hostVersion` / `selfPackage` 作为整体失效键；
+ *   - **< v4 迁移**：保留 `packages` 扫描结果（随后按 version/mtime 重扫变化包）；
+ *     `v1` 的 `runtime` 全丢（`dsh-context` 包装 `register` 污染）；`v2` 的
+ *     `runtime` 逐条校验——与人工表冲突的条目丢弃；**`v3` 的 `runtime` 全丢**
+ *     （批量注册时监听方读 tools 覆盖身份，commander_* 会被记到 trace-inspect）；
+ *     `interceptors` 不跨版本复用；
  *   - 单包失效键 = 包名 + version + mtimeMs（宿主版本变化时整份失效）；
  *   - 原子写（0600 / 目录 0700）+ `withFileLock` 锁内**读盘合并**（多实例/多次
  *     写入不丢别人的包结果）+ 进程内串行队列；
@@ -43,6 +43,10 @@ export interface CacheUpdate {
     interceptors?: string[];
     /** 是否**替换** packages（默认合并）。 */
     replacePackages?: boolean;
+    /** 要移除的包扫描条目（插件卸载 / 不再出现在 loader 条目时清理）。 */
+    removePackages?: string[];
+    /** 要移除的 runtime 条目（插件卸载后清理其归属）。 */
+    removeRuntime?: string[];
 }
 /** 缓存构造依赖。 */
 export interface AttributionCacheDeps {

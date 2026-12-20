@@ -3,6 +3,37 @@
 本项目遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，
 版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [1.21.2] - 2026-12-20
+
+### 修复
+
+- **工具归属缓存污染（commander_* 被误归到 dsh-trace-inspect，macmini 真机发现）**：
+  1. T0 `internal/get` 身份只在「身份包出现在本次注册调用栈里（或栈内无第三方包）」
+     时采信；批量注册插件（如 dsh-commander 先取 `tools` 引用再循环注册 10 个工具）
+     第一次注册的 `tools/change` 里监听方（dsh-trace-inspect/desc-inject）读 tools
+     会覆盖「最近一次访问」身份，后续注册改为退回注册栈最后一个第三方帧
+     （`medium` / `register-stack`），不再误记到监听方；`reader` 仅在 access 归属
+     时记录，避免把监听方标成注册方。
+  2. 归属缓存 v3 → v4：旧 v3 `runtime` / `interceptors` 整段丢弃（v1 同样丢弃，v2
+     仅留与人工表不冲突项），保留 `packages`；旧版本缓存加载时立即按 v4 原子写回，
+     磁盘不再保留旧版本形态。
+  3. 包失效与清理：`packages` 按 `version`/`mtimeMs` 变化触发重扫（旧 literal 先
+     删除再重建）；loader 条目里不再存在的包（插件卸载/禁用/移除）连同其 runtime
+     条目一起清出内存与缓存（`removePackages` / `removeRuntime`）。
+- 版本 `1.21.1` → `1.21.2`（patch）。
+
+### 内部
+
+- 新增 `tests/attribution-pollution.test.mjs`（5 条：批量注册 + 监听方读 tools 的
+  T0 归属、v3 污染缓存迁移重写 v4、包升级重扫、卸载清理、正常缓存命中/归属）。
+- 验证：`pnpm typecheck`；`pnpm test`（43/43）；`pnpm build`；用真实 Cordis 4.2.1 +
+  临时 0.3.0-rc.3 夹具对照旧/新 `lib`：旧版 3 个 commander_* 全归 dsh-trace-inspect
+  （access/high），新版全部归 dsh-commander（register-stack/medium）；旧 v3 污染缓存
+  （4 条误归属 + interceptors）加载后磁盘 version=4、runtime={}、interceptors=[]。
+  既有归属回归：v14-attribution-t0 5/5、v14-attribution-resolver 8/8、
+  v26-attribution-interceptor 4/4、v14-attribution-host-instance 7/7、
+  v26-agent-scope-tools 7/7、attribution-t0-signal 8/8、default-restrict-converge 9/9。
+
 ## [1.21.1] - 2026-12-19
 
 ### 修复
