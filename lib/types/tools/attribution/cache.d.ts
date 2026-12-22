@@ -1,5 +1,5 @@
 /**
- * 归属扫描缓存 `<dshHome>/dsh-capability-settings/tool-attribution.json`（D7/§8）。
+ * 归属扫描缓存 `<dshHome>/storages/dsh-capability-settings/tool-attribution.json`（D7/§8）。
  *
  * 契约：
  *   - `version: 4`；`hostVersion` / `selfPackage` 作为整体失效键；
@@ -17,7 +17,7 @@
  * @module dsh-capability-settings/tools/attribution/cache
  */
 import { type CachedPackageScan, type CachedRuntimeAttribution, type ToolAttributionCacheFile } from "./types.js";
-/** 缓存文件路径：`<dshHome>/dsh-capability-settings/tool-attribution.json`。 */
+/** 缓存文件路径：`<dshHome>/storages/dsh-capability-settings/tool-attribution.json`。 */
 export declare function attributionCacheFile(dshHome?: string): string;
 /** 缓存读写器。 */
 export interface AttributionCache {

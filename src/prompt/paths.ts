@@ -18,6 +18,8 @@ import { dirname, join, resolve } from "node:path";
 
 import { resolveDshHome } from "@deepseek-ai/dsh-home-paths";
 
+import { pluginStorageFile } from "../shared/storage-paths.js";
+
 /** 宿主默认的项目根标记。 */
 export const PROMPT_ROOT_MARKERS = [".git"] as const;
 
@@ -240,7 +242,7 @@ export function projectPromptCandidates(
   return out;
 }
 
-/** 数据文件绝对路径。 */
+/** 数据文件绝对路径：`<dshHome>/storages/dsh-capability-settings/<fileName>`。 */
 export function promptDataFile(fileName: string, dshHome?: string): string {
-  return join(resolveDshHome(dshHome), PROMPT_DATA_DIR_NAME, fileName);
+  return pluginStorageFile(fileName, dshHome);
 }

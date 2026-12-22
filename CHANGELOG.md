@@ -5,6 +5,56 @@
 
 ## [Unreleased]
 
+## [1.22.0] - 2026-12-22
+
+### 新增
+
+- **会话业务数据迁入 SQLite（`node:sqlite`，WAL）**：
+  - 数据库 `<dshHome>/storages/dsh-capability-settings/capability-settings.sqlite3`；
+    `PRAGMA user_version` + 顺序迁移事务管理 schema 版本（当前 v1）。
+  - 表设计：`sessions`（PK `session_id`）、`session_toggles`（PK
+    `session_id, domain, toggle_key`，外键级联删除）、`prompt_manifests`（PK
+    `session_id`）、`prompt_manifest_files`（PK `session_id, file_id`，级联删除）、
+    `meta`（导入标记）；按 `updated_at` / `at` / `domain,key` 建索引。
+  - `session-capabilities` 写入从整份 JSON 重写改为行级 UPSERT/DELETE；
+    `prompt-manifests` 按 sessionId 主键点查，不再解析 14.7MB 整份 JSON。
+  - 新增分页/清理查询：`SessionStateStore.listSessions(limit, offset)`、
+    `sessionCount()`、`listPromptManifests(limit, offset)`、
+    `prunePromptManifests({ before, keepSessionIds })`；既有 `forget` / 对账清理不变。
+- **统一存储到共享存储根**：SQLite、配置 JSON（jev / overrides / global-overrides /
+  tools-global / prompt-policy）与归属缓存统一放在
+  `<dshHome>/storages/dsh-capability-settings/`，不再写入 `~/.dsh/<插件名>` 与
+  `~/.dsh/logs`。
+- **诊断日志 10MB 硬上限**：新位置 `<storage>/logs/dsh-capability-diag.jsonl`；
+  活动文件 5MB + 轮转文件（`.1`）5MB，合计恒 ≤10MB；超限先轮转再写，外部撑爆
+  时按完整行裁剪；旧 420MB 旧日志首次启动 gzip 归档到 `backups/legacy-logs/`
+  （成功归档后才移除，原文件失败时保留）。
+- **回滚/校验脚本**：`scripts/rollback-to-legacy.mjs`（SQLite 导出回旧 JSON +
+  备份旧文件）、`scripts/verify-storage-migration.mjs`（旧 JSON 与 SQLite 条数核对）。
+
+### 变更
+
+- 平滑迁移：旧 `<dshHome>/dsh-capability-settings/*.json` 首次启动复制到新根
+  （目标已存在不覆盖，**旧文件保留作回滚备份**）；`session-capabilities.json` /
+  `prompt-manifests.json` 在 SQLite 内记 `meta` 导入标记，一次性导入、幂等，
+  二次启动不会复活已删除记录；JSON 损坏/版本不认识时告警后保留旧文件并重试。
+- 诊断开关哨兵：新位置 `<storage>/logs/dsh-capability-diag.enable`，兼容旧
+  `~/.dsh/logs/dsh-capability-diag.enable`（首次创建 logger 时复制到新位置）。
+- 版本 `1.21.3` → `1.22.0`（minor：存储后端与布局升级，需重启 DSH 生效）。
+
+### 内部
+
+- 新增 `src/shared/storage-paths.ts`（统一存储根、旧配置复制）、
+  `src/shared/capability-db.ts`（SQLite 连接缓存、WAL、迁移）、
+  `src/tools/diag.ts` 重写（上限轮转 + 旧日志归档）。
+- 新增 `tests/storage-sqlite.test.mjs`（6 条：路径/配置迁移幂等、会话导入与行级
+  写入/分页/级联删除/二次启动幂等/派生快照、Prompt 清单分页清理、日志上限轮转与
+  12MB 旧日志归档、schema 版本过高拒绝打开）；既有归属缓存测试改为预建新存储目录。
+- 验证：`pnpm typecheck`、`pnpm build`、`pnpm test`（53/53），以及旧文件不改动、
+  WAL/user_version=1、日志总量 ≤ 10MB 的断言。
+
+## [1.21.3] - 2026-12-22
+
 ### 修复
 
 - **DSH 0.3.0-rc.3 官方运行时注册工具 `cua_run_code` / `timeline_tasks` 显示为「来源未识别 · 低置信」**：

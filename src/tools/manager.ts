@@ -935,7 +935,7 @@ function agentToolSchemasFromView(
  */
 export function createToolsManager(ctx: any, deps: ToolsManagerDeps = {}): ToolsManager {
   const logger = deps.logger ?? ctx?.logger;
-  /** 可选诊断（默认关闭；开启后写 <dshHome>/logs/dsh-capability-diag.jsonl）。 */
+  /** 可选诊断（默认关闭；开启后写 <dshHome>/storages/dsh-capability-settings/logs/dsh-capability-diag.jsonl）。 */
   const diag: DiagLogger = createDiagLogger();
   /** 宿主 scope key 解析器（修正 schemas(scope) 的传参）。 */
   const hostScope: HostScopeResolver = createHostScopeResolver(ctx);

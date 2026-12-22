@@ -1,7 +1,7 @@
 /**
  * 读写项目级"默认关闭"声明。
  *
- * **当前写入目标**：`<dshHome>/dsh-capability-settings/capability-overrides.json`
+ * **当前写入目标**：`<dshHome>/storages/dsh-capability-settings/capability-overrides.json`
  * （统一存储：一个文件、按项目根分 key，见 {@link readOverridesStore} /
  * {@link writeOverridesStore}）。
  *

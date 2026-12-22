@@ -1,5 +1,5 @@
 /**
- * 归属扫描缓存 `<dshHome>/dsh-capability-settings/tool-attribution.json`（D7/§8）。
+ * 归属扫描缓存 `<dshHome>/storages/dsh-capability-settings/tool-attribution.json`（D7/§8）。
  *
  * 契约：
  *   - `version: 4`；`hostVersion` / `selfPackage` 作为整体失效键；
@@ -17,17 +17,14 @@
  * @module dsh-capability-settings/tools/attribution/cache
  */
 
-import { chmod, mkdir } from "node:fs/promises";
-import { join } from "node:path";
-
-import { resolveDshHome } from "@deepseek-ai/dsh-home-paths";
+import { chmod } from "node:fs/promises";
 
 import { atomicWriteText } from "../../shared/atomic-write.js";
 import { errMessage } from "../../shared/errors.js";
 import { withFileLock } from "../../shared/file-lock.js";
 import { readJsonDocument } from "../../shared/json-config.js";
 import { attributeTool } from "../../shared/plugin-attribution.js";
-import { SESSION_STATE_DIR_NAME } from "../../session-state.js";
+import { ensurePluginStorageDir, migrateLegacyConfigFiles, pluginStorageFile } from "../../shared/storage-paths.js";
 import {
   TOOL_ATTRIBUTION_CACHE_FILE,
   TOOL_ATTRIBUTION_CACHE_VERSION,
@@ -41,9 +38,9 @@ import { SELF_PACKAGE } from "./unit-id.js";
 const DIR_MODE = 0o700;
 const FILE_MODE = 0o600;
 
-/** 缓存文件路径：`<dshHome>/dsh-capability-settings/tool-attribution.json`。 */
+/** 缓存文件路径：`<dshHome>/storages/dsh-capability-settings/tool-attribution.json`。 */
 export function attributionCacheFile(dshHome?: string): string {
-  return join(resolveDshHome(dshHome), SESSION_STATE_DIR_NAME, TOOL_ATTRIBUTION_CACHE_FILE);
+  return pluginStorageFile(TOOL_ATTRIBUTION_CACHE_FILE, dshHome);
 }
 
 /** 缓存读写器。 */
@@ -205,6 +202,7 @@ export function createAttributionCache(deps: AttributionCacheDeps): AttributionC
 
     async load(): Promise<ToolAttributionCacheFile | undefined> {
       try {
+        migrateLegacyConfigFiles(deps.dshHome);
         const raw = await readJsonDocument(filePath, "tool attribution cache");
         if (raw === undefined) return undefined;
         const rawVersion = typeof raw.version === "number" ? raw.version : undefined;
@@ -214,8 +212,7 @@ export function createAttributionCache(deps: AttributionCacheDeps): AttributionC
         // 迁移；也避免此后只做增量 save 时把旧字段形态带入新版本。
         if (sanitized !== undefined && rawVersion !== TOOL_ATTRIBUTION_CACHE_VERSION) {
           // 直接原子写回当前版本（不走合并路径：迁移结果就是要落盘的整份内容）。
-          const dir = join(resolveDshHome(deps.dshHome), SESSION_STATE_DIR_NAME);
-          await mkdir(dir, { recursive: true, mode: DIR_MODE });
+          const dir = ensurePluginStorageDir(deps.dshHome);
           await chmod(dir, DIR_MODE).catch(() => undefined);
           await atomicWriteText(filePath, `${JSON.stringify({ ...sanitized, generatedAt: now() }, null, 2)}\n`, "tool-attribution", {
             mode: FILE_MODE,
@@ -280,8 +277,7 @@ export function createAttributionCache(deps: AttributionCacheDeps): AttributionC
               failures: Object.fromEntries(failureEntries),
               interceptors,
             };
-            const dir = join(resolveDshHome(deps.dshHome), SESSION_STATE_DIR_NAME);
-            await mkdir(dir, { recursive: true, mode: DIR_MODE });
+            const dir = ensurePluginStorageDir(deps.dshHome);
             await chmod(dir, DIR_MODE).catch(() => undefined);
             await atomicWriteText(filePath, `${JSON.stringify(body, null, 2)}\n`, "tool-attribution", { mode: FILE_MODE });
           });

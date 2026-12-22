@@ -9,7 +9,7 @@
  *
  * 存储契约：
  *
- *   - 文件：`<dshHome>/dsh-capability-settings/tools-global.json`
+ *   - 文件：`<dshHome>/storages/dsh-capability-settings/tools-global.json`
  *     （与 `session-capabilities.json` / `jev.json` 同目录；目录 0700、文件 0600）；
  *   - 形状：`{ "version": 1, "disabled": ["<unit>", …] }`；`disabled` = **全局默认
  *     关闭**的开关单元 id 列表（缺省空表 = 全部启用）；
@@ -29,9 +29,9 @@ export declare const TOOLS_GLOBAL_VERSION = 1;
 export declare const TOOLS_GLOBAL_FILE_NAME = "tools-global.json";
 /** 插件数据目录名（与 session-capabilities.json / jev.json 共用）。 */
 export declare const TOOLS_GLOBAL_DIR_NAME = "dsh-capability-settings";
-/** 配置目录：`<dshHome>/dsh-capability-settings`。 */
+/** 配置目录：`<dshHome>/storages/dsh-capability-settings`。 */
 export declare function toolsGlobalDir(dshHome?: string): string;
-/** 数据文件：`<dshHome>/dsh-capability-settings/tools-global.json`。 */
+/** 数据文件：`<dshHome>/storages/dsh-capability-settings/tools-global.json`。 */
 export declare function toolsGlobalFile(dshHome?: string): string;
 /** 结构化 logger 子集（与插件其它模块一致，缺省静默）。 */
 export interface ToolsGlobalLogger {

@@ -3,13 +3,13 @@
  *
  * **三层存储**（B2，v20.1；v20.2 扩到 MCP；v21 扩到 Tools + 可见性 + 全局文件 v2）：
  *
- *   1. **全局层**：`<dshHome>/dsh-capability-settings/capability-global-overrides.json`
+ *   1. **全局层**：`<dshHome>/storages/dsh-capability-settings/capability-global-overrides.json`
  *      ——`{ version: 1, skills: string[], mcp: string[] }`，全局默认关闭名单；
  *      不改技能文件、不改 MCP 注入方配置、不卸载共享实例。
  *      面板全局视图的 Skills / 外部注入 MCP / Tools 兜底默认写这里
  *      （见 {@link globalToggle} / {@link globalToggleMany}）；v21 起的 `visibility`
  *      也在这里（{@link setVisibility}）。
- *   2. **项目层（统一存储）**：`<dshHome>/dsh-capability-settings/capability-overrides.json`
+ *   2. **项目层（统一存储）**：`<dshHome>/storages/dsh-capability-settings/capability-overrides.json`
  *      ——一个文件按**项目根**（`findProjectRoot(cwd)`）分 key，记录每个项目默认
  *      关闭的 MCP server / Skill，以及（B2）本项目**显式重新打开**的 Skill /
  *      MCP server（`enabledSkills` / `enabledMcp`）。MCP 列表读取、MCP 自动挂载、
@@ -99,6 +99,7 @@ import {
   writeGlobalOverrides,
 } from "./global-file.js";
 import { OVERRIDES_FILE_NAME, globalOverridesFile, overridesStoreFile, projectOverridesDirs } from "./paths.js";
+import { migrateLegacyConfigFiles } from "../shared/storage-paths.js";
 import type {
   CapabilityDefaults,
   CapabilityDomain,
@@ -176,6 +177,12 @@ interface ProjectLocation {
 
 /** 创建管理服务。 */
 export function createOverridesManager(deps: OverridesManagerDeps = {}) {
+  // 旧插件目录的配置原样复制到统一存储根（只复制不删除；幂等）。
+  try {
+    migrateLegacyConfigFiles(deps.dshHome);
+  } catch {
+    /* 读取路径继续容错：新路径缺失时按空配置降级 */
+  }
   /** 解析项目定位（cwd 缺省时返回 undefined）。 */
   function locationFor(cwd?: string): ProjectLocation | undefined {
     if (cwd === undefined) return undefined;

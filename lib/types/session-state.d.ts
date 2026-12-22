@@ -8,13 +8,13 @@
  *
  * 存储契约：
  *
- *   - 文件：`<dshHome>/dsh-capability-settings/session-capabilities.json`
- *     （与 `jev.json` 同目录；目录 0700、文件 0600）；
- *   - 写入复用 `shared/atomic-write.ts` + `shared/file-lock.ts`（禁止裸写）；
- *   - 读：文件缺失 / 空 / JSON 损坏 / version 不认识 → 空表 + `warn`，
- *     不阻断 MCP 挂载与会话开关（等价于"没有显式覆盖"，跟随项目默认）；
- *   - 写：内存镜像权威，串行队列 + 文件锁内"读盘合并（保留其它实例写入的
- *     会话）→ 原子写"；写失败只 `warn`，**本次运行内仍生效**；
+ *   - SQLite：`<dshHome>/storages/dsh-capability-settings/capability-settings.sqlite3`
+ *     （`node:sqlite`，WAL；表 `sessions` + `session_toggles`，见 shared/capability-db.ts）；
+ *   - 旧文件 `<dshHome>/dsh-capability-settings/session-capabilities.json` 首次打开时
+ *     一次性导入（带 meta 标记，幂等），**旧文件保留**作为回滚备份；
+ *   - 写入按行 UPSERT / DELETE（只改变化的 session / toggle 行），不再整文件重写；
+ *   - 读：数据库缺失 / 损坏 → 空表 + `warn`，不阻断 MCP 挂载与会话开关；
+ *   - 写：内存镜像 + 行级事务；写失败只 `warn`，**本次运行内仍生效**；
  *   - **不存密钥、不存会话内容**：只有 sessionId、三个域的开关键、诊断用
  *     cwd / headerCreatedAt。
  *
@@ -95,10 +95,14 @@ export declare const SESSION_STATE_DIR_NAME = "dsh-capability-settings";
 export declare const SESSION_STATE_FILE_NAME = "session-capabilities.json";
 /** 疑似已删除会话的默认宽限期（两阶段对账；24 小时）。 */
 export declare const SESSION_STATE_GRACE_MS: number;
-/** 配置目录：`<dshHome>/dsh-capability-settings`。 */
+/** 配置目录：`<dshHome>/storages/dsh-capability-settings`。 */
 export declare function sessionStateDir(dshHome?: string): string;
-/** 数据文件：`<dshHome>/dsh-capability-settings/session-capabilities.json`。 */
+/** SQLite 数据库：`<dshHome>/storages/dsh-capability-settings/capability-settings.sqlite3`。 */
+export declare function sessionStateDbFile(dshHome?: string): string;
+/** 当前数据文件（SQLite 数据库；保留旧导出名）。 */
 export declare function sessionStateFile(dshHome?: string): string;
+/** 旧 JSON 数据文件（只读迁移来源 / 回滚备份）：`<dshHome>/dsh-capability-settings/session-capabilities.json`。 */
+export declare function legacySessionStateFile(dshHome?: string): string;
 /** 写记录时一并保存的会话元数据（防 id 复用 / 诊断）。 */
 export interface SessionStateMeta {
     /** 会话工作目录（仅诊断，不参与匹配）。 */
@@ -267,14 +271,25 @@ export interface SessionStateStore {
     reconcile(input: SessionStateReconcileInput): Promise<SessionStateReconcileResult>;
     /** 当前内存镜像（只读副本；诊断 / 测试）。 */
     entries(): Readonly<Record<string, SessionStateEntry>>;
+    /** 会话摘要列表（按 updatedAt 降序；稳定分页）。 */
+    listSessions(limit?: number, offset?: number): SessionStateSummary[];
+    /** 会话记录总数（分页用）。 */
+    sessionCount(): number;
     /** 卸载：停止后续写入（进行中的写盘不会被打断）。 */
     dispose(): void;
+}
+/** 列表 / 分页用的会话摘要。 */
+export interface SessionStateSummary {
+    sessionId: string;
+    updatedAt: number;
+    cwd?: string;
+    missingSince?: number;
 }
 /**
  * 构造会话级开关存储。
  *
  * 单实例语义：MCP loader 与 Skills 会话注册表必须共用**同一个** store
- * （组合根注入），否则两个域各自"读盘-改-写"会互相覆盖。
+ * （组合根注入），否则两个域的内存镜像会互相覆盖。
  *
  * @param deps dsh home / 日志 / 时间源
  */

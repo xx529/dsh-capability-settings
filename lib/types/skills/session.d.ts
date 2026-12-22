@@ -47,9 +47,9 @@
  *     内 shadow stub 的条目，本模块只把它们从可切换列表里过滤掉，不会去
  *     「反向开启」；
  *   - **按会话落盘**：显式会话开关写在插件数据目录
- *     （`<dshHome>/dsh-capability-settings/session-capabilities.json`，见
+ *     （`<dshHome>/storages/dsh-capability-settings/session-capabilities.json`，见
  *     `session-state.ts`），agent 重建 / 宿主重启后恢复；默认关闭名单落在
- *     `<dshHome>/dsh-capability-settings/capability-overrides.json`（项目层）
+ *     `<dshHome>/storages/dsh-capability-settings/capability-overrides.json`（项目层）
  *     与 `capability-global-overrides.json`（全局层）；
  *   - 找不到 live agent（冷会话）时开关失败并返回业务错误，不做状态暂存。
  *

@@ -121,7 +121,7 @@ export interface ClientSkillSummary extends ClientVisibilityFields {
     disabledInProject?: boolean;
     /**
      * v20.1（B2 全局默认层）：名字在**全局默认关闭名单**
-     * （`<dshHome>/dsh-capability-settings/capability-global-overrides.json` 的
+     * （`<dshHome>/storages/dsh-capability-settings/capability-global-overrides.json` 的
      * `skills`）里。全局视图的开关显示/写入依据它；缺省 = false（旧宿主）。
      */
     globalDefaultDisabled?: boolean;
@@ -1057,7 +1057,7 @@ export interface ClientOverrides {
     tools?: string[];
     /** v21：本项目显式重新打开的 Tools 单元 id 列表（工作区覆盖）。旧宿主缺失 ⇒ 空。 */
     enabledTools?: string[];
-    /** 统一存储文件绝对路径（`<dshHome>/dsh-capability-settings/capability-overrides.json`；无项目时缺省）。 */
+    /** 统一存储文件绝对路径（`<dshHome>/storages/dsh-capability-settings/capability-overrides.json`；无项目时缺省）。 */
     filePath?: string;
     /** 当前项目根（统一存储里该项目条目的 key；无项目时缺省）。 */
     projectRoot?: string;
@@ -1098,7 +1098,7 @@ export interface OverridesApi {
     /**
      * 切换某个能力在本项目的**默认关闭**状态：不在清单里 → 加入（默认关闭）；
      * 已在清单里 → 移除（恢复默认开启）。落盘统一存储
-     * `<dshHome>/dsh-capability-settings/capability-overrides.json`（按项目根分 key）；
+     * `<dshHome>/storages/dsh-capability-settings/capability-overrides.json`（按项目根分 key）；
      * 项目内旧声明（`.agents` / `.dsh` / `.claude`）只做兼容读取，首次写入时并入并删除。
      *
      * `domain` 取 `"skills"` 时只对注入技能生效（合法的 kebab-case 名）；

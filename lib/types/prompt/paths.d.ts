@@ -99,5 +99,5 @@ export declare function promptDisplayPath(path: string, projectRoot: string, hom
  * @returns 候选列表（宽泛 → 具体）
  */
 export declare function projectPromptCandidates(projectRoot: string, cwd: string, config: Pick<PromptRenderConfig, "instructionFileCandidates" | "localInstructionFileCandidates">, homes: PromptHomes): PromptCandidate[];
-/** 数据文件绝对路径。 */
+/** 数据文件绝对路径：`<dshHome>/storages/dsh-capability-settings/<fileName>`。 */
 export declare function promptDataFile(fileName: string, dshHome?: string): string;

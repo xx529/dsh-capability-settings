@@ -10,7 +10,7 @@ origin 为 `xx529/dsh-capability-settings`。作用是在 DSH 的 Web GUI 里浏
 `loaded without registering`）、`cordis.patch.yml` 的 `insert[].name` 三者必须相同。
 `cordis.patch.yml` 的 `id: capability-panel`（profile patch 覆盖键）与 RPC 通道
 `/capability-panel` 与包名无关，保持不动；插件数据目录与包名一致
-（`<dshHome>/dsh-capability-settings/`，旧目录 `capability-panel/` 首次读取时自动迁移）。
+（`<dshHome>/storages/dsh-capability-settings/`，SQLite 库 + 配置 JSON + 缓存 + `logs/`；旧 `<dshHome>/dsh-capability-settings/` 首次启动复制迁移并保留作回滚备份；更早目录 `capability-panel/` 首次读取时自动迁移）。
 改包名还必须同步 profile `dependencies` 键与 `dsh.profile.bundles` 条目并重装。
 
 ---
@@ -101,8 +101,8 @@ danger-full-access 审批重试同一条命令即可。手动兜底通道仍是 
 | `src/client.ts` | 客户端插件入口：注入样式/语言包，注册 `sidebar.panellist` + `main`（面板）与 `conversation.input.*`（composer），构造面板 api 与**每会话** composer api |
 | `src/client/*.tsx` | UI：`panel.tsx`（skills/quick 共用列表/详情）、`mcp-panel.tsx`、`quick-messages-panel.tsx`、`detail-shell.tsx`（v22 详情页共用外壳：`DetailPage` 固定头部三段 / `DetailTitleBar` / `DetailStrip` / `ToggleSwitch` / `MoreMenu` / `MetaPanel`）、`composer-*.tsx`、`composer-capability.tsx`（会话能力：首屏 `conversation.hero.options` 行内入口 + 背景模糊配置弹窗 + 顶部「能力」Tab 整页；Tab 打开时隐藏输入框）、`mcp-debug-dialog.tsx`（v25：工具调试弹窗，表单/JSON 双模式 + 结果渲染）、`prompt-panel.tsx`（Prompt 域列表/详情/编辑器/可见范围弹层）、`prompt-tab.tsx`（首屏/会话内 Prompt Tab 卡片网格）、`select.tsx`（自绘下拉）、`panel-entry.tsx`（主区域页面 + 侧栏图标）、`styles.ts` |
 | `src/{skills,mcp,quick-messages,overrides,imports}/` | 各域宿主实现（配置读写、CRUD、挂载、探测、声明文件）；`mcp/invoke.ts` = 调试调用（一次性 `callTool` + 结果预算）；`skills/session.ts` = 会话级 Skills 开关（agent 作用域同名 runtime shadow，按会话落盘 + 项目默认投影） |
-| `src/prompt/` | **Prompt 域（v23）**：`paths.ts`（宿主语义 home / `.git` 项目根 / 目录链 / 候选）、`store.ts`（`prompt-policy.json` + 冻结清单 `prompt-manifests.json`，0600 + 原子写 + 锁）、`host.ts`（`loader.import` 取宿主 `dsh-agent-instructions`；虚拟 fs 只暴露允许集合 → 拼接/去重/预算/framing 全由宿主完成）、`manager.ts`（列表/读写/策略/冻结清单）、`inject.ts`（root `agent/pre-step` + `prepend`：首轮用宿主渲染结果替换 baseline 正文，之后丢弃增量并清 inbox；resume/compaction 按冻结正文重放；fail-open） |
-| `src/session-state.ts` | 会话级开关持久化（`<dshHome>/dsh-capability-settings/session-capabilities.json`：原子写 + 文件锁 + 懒加载 + 两阶段对账；Skills / MCP / Tools / 派生继承（含 `derivedDynamic`）共用一个实例） |
+| `src/prompt/` | **Prompt 域（v23）**：`paths.ts`（宿主语义 home / `.git` 项目根 / 目录链 / 候选）、`store.ts`（`prompt-policy.json` 0600 + 原子写 + 锁；冻结清单入 SQLite `prompt_manifests` / `prompt_manifest_files`，旧 JSON 一次性导入）、`host.ts`（`loader.import` 取宿主 `dsh-agent-instructions`；虚拟 fs 只暴露允许集合 → 拼接/去重/预算/framing 全由宿主完成）、`manager.ts`（列表/读写/策略/冻结清单）、`inject.ts`（root `agent/pre-step` + `prepend`：首轮用宿主渲染结果替换 baseline 正文，之后丢弃增量并清 inbox；resume/compaction 按冻结正文重放；fail-open） |
+| `src/session-state.ts` | 会话级开关持久化（SQLite `sessions` / `session_toggles`，WAL + 行级 UPSERT/DELETE + 懒加载 + 两阶段对账；旧 `session-capabilities.json` 一次性导入保留备份；Skills / MCP / Tools / 派生继承（含 `derivedDynamic`）共用一个实例） |
 | `src/derive/manager.ts` | 派生继承（spawn-time snapshot）：`agent/created` 且 `source=startup` 时按父会话 `deriveMode`（`session` / `workspace` / `dynamic`）把三域显式覆盖写入 child 记录；动态模式的打分在 `auto-select.ts`，这里消费结果并在失败/空集时回退 `session`；早于三个域注册 |
 | `src/derive/auto-select.ts` | **派生动态选择（v24）**：`tools/pre-execute`（被 await）抓 spawn 首条任务 → 工作区基线枚举 + Jev 打分 → pending；`agent/created` 晚期（三域之后）await `setSessionEnabled*` 收敛；失败 fail-open，不阻塞 spawn |
 | `src/session-state-reconcile.ts` | 孤儿记录对账调度（启动后 / 每 24h 存在性校验；`session/disposed` 只标记不删；持久化服务缺失/抛错一律保留） |
@@ -128,19 +128,19 @@ RPC 返回形状有硬约束（见 `src/remote.ts` 文件头）：传输层恒�
 - **配置文件**：全局 `~/.agents/mcp.json`、项目 `<工作区>/.mcp.json`；skills 目录；
   `quick-messages.json`；项目级「全局能力引用」`capability-imports.json`（导入/引用）。
 - **能力全局默认 + 可见性（v20.1 B2 / v20.2 MCP / v21 三域）**：
-  `<dshHome>/dsh-capability-settings/capability-global-overrides.json`
+  `<dshHome>/storages/dsh-capability-settings/capability-global-overrides.json`
   （v2：`skills[]` / `mcp[]` / `tools[]` 兜底默认关闭 + `visibility{skills,mcp,tools}`：
   `{mode: all|selected|none, workspaces: {<workspace path>: {visible?, defaultEnabled?}}}`；
   原子写 + 0600 + 文件锁；不改技能文件 / 注入方配置）。读取兼容 v1（全部可见）。
   优先级：**可见性 > 每工作区全局默认 > 工作区覆盖 > 会话显式**；工作区用
   `enabledSkills` / `enabledMcp` / `enabledTools` 重新打开；项目自己的条目
   （`.mcp.json` / 项目技能 / 项目引用）**不做可见性**。
-- **项目级「默认关闭」统一存储**：`<dshHome>/dsh-capability-settings/capability-overrides.json`
+- **项目级「默认关闭」统一存储**：`<dshHome>/storages/dsh-capability-settings/capability-overrides.json`
   （`src/overrides/*`；一个文件按**工作区目录**分 key：`projects.<工作区>.mcp` /
   `.skills`（禁用）/ `.enabledSkills`（重新打开），条目带 `updatedAt` / 最近 `cwd`；
   文件权限 0600）。旧项目内 `.agents/capability-overrides.json`（兼容 `.dsh` / `.claude`）
   **只读兼容**，首次写入时并入统一存储并删除旧文件；**不要把声明再写回项目仓库**。
-- **会话级开关持久化**：`<dshHome>/dsh-capability-settings/session-capabilities.json`
+- **会话级开关持久化**：SQLite `<dshHome>/storages/dsh-capability-settings/capability-settings.sqlite3` 的 `sessions` + `session_toggles`（旧 `~/.dsh/dsh-capability-settings/session-capabilities.json` 一次性导入并保留备份）
   （`src/session-state.ts`；按 sessionId 记录 Skills/MCP/Tools 显式覆盖 + 派生继承
   `deriveMode` / `derivedMode` / `derivedFrom` / `derivedAt`，目录 0700 / 文件 0600）。
   与 `jev.json` 同目录。宿主重启 / resume 后恢复；孤儿记录由
@@ -170,7 +170,7 @@ RPC 返回形状有硬约束（见 `src/remote.ts` 文件头）：传输层恒�
    关掉的能力在第一条消息里失效（v1.19.3 修复，见 CHANGELOG）。prime 之后第一次
    `remount` 靠 `primeHandoff` 跳过「先解除」步骤，避免首轮窗口出现空档。
 4. **「默认关闭」= 项目级 overrides**：面板每行的「默认」开关写统一存储
-   `<dshHome>/dsh-capability-settings/capability-overrides.json` 里
+   `<dshHome>/storages/dsh-capability-settings/capability-overrides.json` 里
    `projects.<工作区>.mcp` 列表（旧项目内 `.agents/capability-overrides.json` 只读
    兼容，首次写入时迁移删除）；新建对话按它来。
    **「当前对话」开关按会话落盘**：内存镜像 `loader.sessionToggles`（键

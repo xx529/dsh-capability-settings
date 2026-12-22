@@ -487,6 +487,6 @@ async function readFileSafeText(path: string): Promise<string | undefined> {
 
 /** 数据文件路径（面板展示用）。 */
 export function promptDataPaths(dshHome?: string): { policy: string; manifests: string } {
-  return { policy: promptDataFile(join("prompt-policy.json"), dshHome), manifests: promptDataFile(join("prompt-manifests.json"), dshHome) };
+  return { policy: promptDataFile(join("prompt-policy.json"), dshHome), manifests: promptDataFile("capability-settings.sqlite3", dshHome) };
 }
 

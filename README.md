@@ -71,27 +71,55 @@ Skills / MCP / Tools（Tools 以插件为单元），一次请求批量打 0–1
 
 本插件的配置文件**写入优先用 `.agents` 目录**，读取兼容旧位置与跨工具生态
 （例外：Jev 能力决策配置、项目级「默认关闭」声明、会话级开关与 Tools 全局默认
-统一存放在 dsh home 的插件目录，见下表）：
+统一存放在 dsh home 的共享存储根 `storages/dsh-capability-settings/`，见下表与下方
+「统一存储与 SQLite」）：
 
 | 配置 | 写入目标 | 读取兼容（旧位置） |
 |---|---|---|
-| **能力全局默认 / 可见性 / Jev 参与**（v20.1 B2 Skills、v20.2 MCP、v21 扩到 Tools 与按工作区可见性、v1.20 加 `jevExcluded`） | `<dshHome>/dsh-capability-settings/capability-global-overrides.json`（v2：`{"version":2,"skills":[…],"mcp":[…],"tools":[…],"visibility":{"skills|mcp|tools":{"<name>":{"mode":"all|selected|none","workspaces":{"<workspace path>":{"visible":true,"defaultEnabled":false,"jevExcluded":false}}}}}}`；`jevExcluded:true` = 该能力在该工作区不参与 Jev 判断，缺省/旧数据 = 参与；空名单/空 visibility 不落字段；目录 `700` / 文件 `600`、原子写 + 文件锁；v1 文件读取兼容 = 全部可见；不改技能文件 / 不改注入方配置、不卸载实例） | — |
-| 项目级「默认关闭」声明（MCP 面板的「默认」开关 + Skills / Tools 工作区开关；B2 增 `enabledSkills`、v20.2 增 `enabledMcp`、v21 增 `tools`/`enabledTools`） | `<dshHome>/dsh-capability-settings/capability-overrides.json`（一个文件按**工作区目录**分 key：`projects.<工作区>...` / `.skills` / `.tools`（禁用）/ `.enabledSkills` / `.enabledMcp` / `.enabledTools`（重新打开）） | 旧项目内 `.agents/capability-overrides.json`（兼容 `.dsh` → `.claude`）：只读兼容，首次写入时把内容并入统一存储并删除旧文件 |
+| **能力全局默认 / 可见性 / Jev 参与**（v20.1 B2 Skills、v20.2 MCP、v21 扩到 Tools 与按工作区可见性、v1.20 加 `jevExcluded`） | `<dshHome>/storages/dsh-capability-settings/capability-global-overrides.json`（v2：`{"version":2,"skills":[…],"mcp":[…],"tools":[…],"visibility":{"skills|mcp|tools":{"<name>":{"mode":"all|selected|none","workspaces":{"<workspace path>":{"visible":true,"defaultEnabled":false,"jevExcluded":false}}}}}}`；`jevExcluded:true` = 该能力在该工作区不参与 Jev 判断，缺省/旧数据 = 参与；空名单/空 visibility 不落字段；目录 `700` / 文件 `600`、原子写 + 文件锁；v1 文件读取兼容 = 全部可见；不改技能文件 / 不改注入方配置、不卸载实例） | — |
+| 项目级「默认关闭」声明（MCP 面板的「默认」开关 + Skills / Tools 工作区开关；B2 增 `enabledSkills`、v20.2 增 `enabledMcp`、v21 增 `tools`/`enabledTools`） | `<dshHome>/storages/dsh-capability-settings/capability-overrides.json`（一个文件按**工作区目录**分 key：`projects.<工作区>...` / `.skills` / `.tools`（禁用）/ `.enabledSkills` / `.enabledMcp` / `.enabledTools`（重新打开）） | 旧项目内 `.agents/capability-overrides.json`（兼容 `.dsh` → `.claude`）：只读兼容，首次写入时把内容并入统一存储并删除旧文件 |
 | 项目级「全局能力引用」声明（MCP 的「导入到本项目」） | `<工作区>/.agents/capability-imports.json` | — |
-| 会话级能力开关（Skills / MCP / Tools 三域 + 派生继承设置，按 sessionId） | `<dshHome>/dsh-capability-settings/session-capabilities.json`（`version: 1`，记录内 `skills` / `mcp` / `tools` / `deriveMode` / `derivedMode` / `derivedFrom` / `derivedAt` / `derivedDynamic`） | — |
-| **Prompt** 策略层（v23：全局可见范围 + 每工作区默认 + 项目级默认 + 会话首屏显式选择） | `<dshHome>/dsh-capability-settings/prompt-policy.json`（`{"version":1,"visibility":{"user-global|agents-global":{...}},"projects":{"<项目根>":{"defaults":{"<文件绝对路径>":false}}},"sessions":{"<sessionId>":{"selected":[…],"cwd"}}}`；目录 `700` / 文件 `600`、原子写 + 文件锁；损坏降级为空策略） | — |
-| **Prompt** 会话冻结清单（首轮注入后只读） | `<dshHome>/dsh-capability-settings/prompt-manifests.json`（`{version,sessions:{<sessionId>:{at,cwd,files[{path,displayPath,order,bytes,digest}],omitted,truncated,text}}}`；会话首轮写一次，之后不再变化） | — |
-| Tools 归属扫描缓存（自动发现） | `<dshHome>/dsh-capability-settings/tool-attribution.json`（`version: 4`；包名+version+mtime+宿主版本失效，卸载/升级会自动清理或重扫；目录 `700` / 文件 `600`、原子写 + 锁；损坏自动重建；旧版污染 runtime 迁移时丢弃） | — |
-| Tools **全局默认**（能力面板 Tools 页开关；所有会话 / 新会话） | 新写入：`capability-global-overrides.json` 的 `tools` 名单（v21）；旧文件 `<dshHome>/dsh-capability-settings/tools-global.json`（`{"version":1,"disabled":["<unit>",…]}`）**只读合并**，缺省 = 全部启用 | — |
+| 会话级能力开关（Skills / MCP / Tools 三域 + 派生继承设置，按 sessionId） | SQLite `<dshHome>/storages/dsh-capability-settings/capability-settings.sqlite3` 的 `sessions` + `session_toggles` 表（PK `session_id` / `(session_id, domain, toggle_key)`；WAL、行级 UPSERT/DELETE；`PRAGMA user_version` 管 schema 版本） | 旧 `<dshHome>/dsh-capability-settings/session-capabilities.json` 首次启动一次性导入（meta 标记幂等；旧文件保留作回滚备份） |
+| **Prompt** 策略层（v23：全局可见范围 + 每工作区默认 + 项目级默认 + 会话首屏显式选择） | `<dshHome>/storages/dsh-capability-settings/prompt-policy.json`（`{"version":1,"visibility":{"user-global|agents-global":{...}},"projects":{"<项目根>":{"defaults":{"<文件绝对路径>":false}}},"sessions":{"<sessionId>":{"selected":[…],"cwd"}}}`；目录 `700` / 文件 `600`、原子写 + 文件锁；损坏降级为空策略） | — |
+| **Prompt** 会话冻结清单（首轮注入后只读） | SQLite 的 `prompt_manifests`（PK `session_id`）+ `prompt_manifest_files`（PK `session_id, file_id`，级联删除）；按 sessionId 点查，会话首轮写一次；`listPromptManifests` / `prunePromptManifests` 支持分页与按需清理 | 旧 `<dshHome>/dsh-capability-settings/prompt-manifests.json` 首次启动一次性导入（meta 标记幂等；旧文件保留） |
+| Tools 归属扫描缓存（自动发现） | `<dshHome>/storages/dsh-capability-settings/tool-attribution.json`（`version: 4`；包名+version+mtime+宿主版本失效，卸载/升级会自动清理或重扫；目录 `700` / 文件 `600`、原子写 + 锁；损坏自动重建；旧版污染 runtime 迁移时丢弃） | — |
+| Tools **全局默认**（能力面板 Tools 页开关；所有会话 / 新会话） | 新写入：`capability-global-overrides.json` 的 `tools` 名单（v21）；旧文件 `<dshHome>/storages/dsh-capability-settings/tools-global.json`（`{"version":1,"disabled":["<unit>",…]}`）**只读合并**，缺省 = 全部启用 | — |
 | 全局 MCP 服务器 | `~/.agents/mcp.json` | `~/.dsh` → `~/.claude` |
 | Skills（项目/全局） | `.agents/skills`、`~/.agents/skills` | `.dsh/skills`（可写）、`.claude/skills`（只读展示） |
 | 项目 MCP 服务器 | `<工作区>/.mcp.json`（Claude Code 标准） | — |
 | 快捷消息（**已下线**） | **不再读写** | 旧文件 `<项目根>/.agents/quick-messages.json`、`~/.agents/quick-messages.json`（以及旧位置 `.dsh` 同名文件）**原样保留**，不会自动删除；需要清理请手动处理 |
-| Jev 能力决策配置（TypeSafe Jev） | `<dshHome>/dsh-capability-settings/jev.json`（默认 `~/.dsh/dsh-capability-settings/jev.json`；目录权限 `700`、文件权限 `600`） | 旧目录 `~/.dsh/capability-panel/jev.json` 首次读取时自动迁移（`rename`，幂等）；不读写 `~/.agents/jev.json` |
+| Jev 能力决策配置（TypeSafe Jev） | `<dshHome>/storages/dsh-capability-settings/jev.json`（默认 `~/.dsh/storages/dsh-capability-settings/jev.json`；目录权限 `700`、文件权限 `600`） | 旧目录 `~/.dsh/capability-panel/jev.json` 首次读取时自动迁移（`rename`，幂等）；不读写 `~/.agents/jev.json` |
 
-首次写入新位置时，旧文件内容会自动**并入并删除**（不丢配置、不留两份）。
+项目级 `.agents` 旧位置首次写入新位置时，旧文件内容会自动**并入并删除**（不丢配置、不留两份）；本插件自有配置的迁移见下节，**只复制不删除**旧文件（留作回滚备份）。
 `项目级配置一律以**工作区目录本身**为归属（v2.0 起不再向上探测 `.git`/`.dsh`/`.agents`/`.claude`/`dsh.json`），换目录 = 换一套项目配置。
 工具搬家都不会影响配置归属。
+
+### 统一存储与 SQLite（v1.22.0）
+
+自 1.22.0 起，本插件自有数据全部收在 DSH 共享存储根
+`<dshHome>/storages/dsh-capability-settings/`（默认 `~/.dsh/storages/dsh-capability-settings/`）：
+
+| 文件 | 内容 |
+|---|---|
+| `capability-settings.sqlite3`（+ `-wal` / `-shm`） | `sessions` / `session_toggles`：会话级开关、派生继承与对账标记；`prompt_manifests` / `prompt_manifest_files`：Prompt 冻结清单；`meta`：导入标记。`node:sqlite`、WAL、`PRAGMA user_version` 逐版迁移 |
+| `jev.json` / `capability-overrides.json` / `capability-global-overrides.json` / `tools-global.json` / `prompt-policy.json` / `tool-attribution.json` | 纯配置与缓存（仍为 JSON，0600） |
+| `logs/dsh-capability-diag.jsonl` + `.1` | 诊断日志；**活动 + 轮转合计硬上限 10MB**（各 5MB，超限轮转，行级裁剪只保留完整行） |
+| `backups/legacy-logs/*.jsonl.gz` | 旧 `~/.dsh/logs/dsh-capability-diag.jsonl` 的 gzip 归档（首次启动异步完成，成功后才移除旧文件） |
+| `backups/rollback-*` | 回滚脚本自动备份 |
+
+首次用新版本启动（**需重启 DSH**）会自动执行，失败不阻塞启动且旧文件保留：
+
+1. 把旧 `~/.dsh/dsh-capability-settings/*.json` 复制到新根（目标已存在不覆盖；**只复制不删除**）；
+2. 一次性把 `session-capabilities.json` / `prompt-manifests.json` 导入 SQLite（`meta` 表记导入标记，幂等；旧文件保留作回滚备份）；
+3. 把旧 420MB 级诊断日志 gzip 归档到 `backups/legacy-logs/`，成功后移除旧路径文件，并把最近 ≤5MB 完整行带入新活动日志；旧哨兵 `~/.dsh/logs/dsh-capability-diag.enable` 会被复制/兼容读取。
+
+会话开关写入只 UPSERT/DELETE 变化的 `session_toggles` 行 / 对应 `sessions` 行；Prompt 清单按 `session_id` 主键点查，不再整文件重写。
+
+**验证与回滚**（升级后、确认无误前不要删除旧文件）：
+
+- 核对条数：`node scripts/verify-storage-migration.mjs`（对比旧 JSON 与 SQLite；旧文件不存在则跳过）；
+- 回滚：先停 DSH，运行 `node scripts/rollback-to-legacy.mjs`（把 SQLite 数据导出回旧 `session-capabilities.json` / `prompt-manifests.json`，并把新配置复制回旧目录；先备份现有旧文件到 `backups/rollback-*`），再安装旧版本（`1.21.3` 或更早）并重启；
+- 确认无误后可手工清理 `~/.dsh/dsh-capability-settings/` 与 `~/.dsh/logs/dsh-capability-diag.jsonl`（插件不主动删除旧备份）。
 
 ## 亮点
 
@@ -111,7 +139,7 @@ Skills / MCP / Tools（Tools 以插件为单元），一次请求批量打 0–1
 - **作用域链**：详情只显示「全局 → 工作区」两段；全局视图第二段先展开**工作区下拉**，
   选中具体工作区后才切换（不再隐式跳到最近/第一个工作区），也不统计跨工作区覆盖数。
 - **B2 全局默认（Skills）**：新增独立文件
-  `<dshHome>/dsh-capability-settings/capability-global-overrides.json`
+  `<dshHome>/storages/dsh-capability-settings/capability-global-overrides.json`
   （`version:1, skills[]`），**不改技能文件**；优先级
   **全局默认 < 工作区显式启用/禁用 < 会话显式开关**。工作区可用
   `enabledSkills` 重新打开全局关闭的 Skill，会话也能覆盖。
@@ -468,7 +496,7 @@ skill 文件自己的 frontmatter，由宿主的文件 watcher + 目录重发布
   scope 的宿主技能，会从 live agent scope 补进全局列表（只收宿主行、按名字去重），
   详情正文同样可按名字找到 agent scope 读取；仍然只读、不可开关。
 - **面板行开关 = 本项目默认启停**：写统一存储
-  `<dshHome>/dsh-capability-settings/capability-overrides.json` 里
+  `<dshHome>/storages/dsh-capability-settings/capability-overrides.json` 里
   `projects.<工作区>.skills` 列表（与 `mcp` 列表并列、互不影响），新建对话按它
   决定该注入技能是否默认可用；只影响本项目。注入技能没有磁盘文件，所以
   **不写 frontmatter**，由插件在 `agent/created` 时按该名单在 agent 作用域注册
@@ -668,7 +696,7 @@ skill 文件自己的 frontmatter，由宿主的文件 watcher + 目录重发布
     仅作兜底，保证残留注册也无法调用。
   - 工具归属优先按宿主包源码字面量识别，避免被同名第三方插件按「名字推测」抢走。
 - **能力面板 Tools 页 = 全局默认**（所有会话、含新建会话）：写
-  `<dshHome>/dsh-capability-settings/tools-global.json`
+  `<dshHome>/storages/dsh-capability-settings/tools-global.json`
   （`{"version":1,"disabled":["<unit>",…]}`；目录 `700` / 文件 `600`、原子写 + 文件锁）。
   改一次即**扇出到所有 live 会话**（宿主异步重算 restrict，不阻塞开关操作）；
   新会话在创建时按全局默认应用。
@@ -874,7 +902,7 @@ skill 文件自己的 frontmatter，由宿主的文件 watcher + 目录重发布
 ### 🎛️ 会话能力配置：首屏入口 + 配置弹窗 + 顶部「能力」Tab
 
 会话能力（Skills / MCP / Tools）的查看与开关分两个入口，**这里的开关只作用于
-当前会话、按会话落盘**（`<dshHome>/dsh-capability-settings/session-capabilities.json`；
+当前会话、按会话落盘**（`<dshHome>/storages/dsh-capability-settings/session-capabilities.json`；
 宿主重启 / resume 后恢复；Tools 的全局默认在能力面板设置，不在这里），优先级
 `显式会话覆盖 > 工作区默认 > 全局默认 > 配置 disabled`；**Tools 的两层是「会话覆盖 > 全局默认」**
 （全局默认存 `tools-global.json`、所有会话共享，缺省全部启用）。
@@ -1030,8 +1058,8 @@ skill 文件自己的 frontmatter，由宿主的文件 watcher + 目录重发布
   （`密钥仅存宿主，不下发浏览器`）。「能力决策」区内的成本提示与自动触发隐私说明
   保留，其余字段与语义不变。
 - 密钥与路径（**配置落点事实，界面不再展示**）：配置保存到宿主
-  `<dshHome>/dsh-capability-settings/jev.json`（默认
-  `~/.dsh/dsh-capability-settings/jev.json`；`DSH_HOME` 存在时以其为根；目录 `700` /
+  `<dshHome>/storages/dsh-capability-settings/jev.json`（默认
+  `~/.dsh/storages/dsh-capability-settings/jev.json`；`DSH_HOME` 存在时以其为根；目录 `700` /
   文件 `600` 的权限不变）。宿主解析密钥的优先级是
   **环境变量（`apiKeyEnv`）> 配置文件中的 key**；界面只显示来源与末 4 位
   （短 key 显示 `****`），浏览器 / RPC 响应都拿不到明文。
@@ -1301,7 +1329,7 @@ dsh plugin --profile web remove dsh-capability-settings
 
 移除后重新运行 `dsh web` 即可，侧栏入口与会话内入口随之消失。卸载**不会**触碰
 你已经管理的任何数据——`.agents/skills`（及旧位置 `.dsh/skills`）、`.mcp.json`、
-`capability-overrides.json`（现位于 `<dshHome>/dsh-capability-settings/`）、
+`capability-overrides.json`（现位于 `<dshHome>/storages/dsh-capability-settings/`）、
 `capability-imports.json`、`session-capabilities.json`（会话级 Skills / MCP /
 Tools 开关）、`jev.json` 等文件全部原样保留，
 随时可重新安装接管。旧版快捷消息的 `quick-messages.json`（项目/全局）本版
@@ -1355,7 +1383,7 @@ src/
                   tools-global.json + 会话覆盖 session-capabilities.tools）、
                   tools.restrict 应用 / 重算、tools.inspect 懒加载 schema
                   （types / manager / global-state / restrict）
-  overrides/      项目级「默认关闭」声明：统一存储 <dshHome>/dsh-capability-settings/capability-overrides.json
+  overrides/      项目级「默认关闭」声明：统一存储 <dshHome>/storages/dsh-capability-settings/capability-overrides.json
   imports/        项目级「全局能力引用」：.agents/capability-imports.json（MCP）
   jev/            Jev 能力决策：配置读写/校验（config-file）、密钥解析与 RPC（manager）、
                   rank（systemone 请求/容错解析/排序）、apply（会话开关事务 + 冷会话排队，

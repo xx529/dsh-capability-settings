@@ -3,7 +3,7 @@
  *
  * 存储契约（架构 §3）：
  *
- *   - 文件：`<dshHome>/dsh-capability-settings/jev.json`（见 `paths.ts`）；
+ *   - 文件：`<dshHome>/storages/dsh-capability-settings/jev.json`（见 `paths.ts`）；
  *   - 目录 0700、文件 0600（写入路径才改权限，读不碰权限）；
  *   - 旧目录 `<dshHome>/capability-panel/jev.json` 首次读取时一次性迁移（见
  *     {@link migrateLegacyJevConfig}，幂等）；
@@ -38,7 +38,7 @@ export type BaseURLNormalization = {
 export declare function normalizeBaseURL(raw: string): BaseURLNormalization;
 /**
  * 一次性迁移：`<dshHome>/capability-panel/jev.json` →
- * `<dshHome>/dsh-capability-settings/jev.json`。
+ * `<dshHome>/storages/dsh-capability-settings/jev.json`。
  *
  * 幂等：新文件存在且不比旧文件旧 → 不动；旧文件不存在直接返回。**旧文件更新时
  * 覆盖新文件**（升级前旧版本又写过配置的场景，避免丢最后一次保存）。优先

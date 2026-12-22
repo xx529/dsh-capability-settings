@@ -137,7 +137,7 @@ test("rc3 归属：无歧义时 cua_run_code → dsh-cua；generic 工具不被 
 test("旧 v4 缓存没有 definitionNames：宿主包补扫并落盘，第三方 literal 仍可用", async () => {
   const root = mkdtempSync(join(tmpdir(), "attr-def-cache-"));
   const home = join(root, "home");
-  mkdirSync(join(home, "dsh-capability-settings"), { recursive: true });
+  mkdirSync(join(home, "storages", "dsh-capability-settings"), { recursive: true });
   const cuaDir = writePkg(root, "@deepseek-ai/dsh-cua", { source: 'const r = new PtcToolRegistry(c, { name: "cua_run_code", description: "d" });' });
   const tlDir = writePkg(root, "@deepseek-ai/dsh-timeline", { source: 'ctx.tools.register(defineTool({ name: "timeline_tasks", description: "d", parameters: {} }));' });
   const uiDir = writePkg(root, "@deepseek-ai/dsh-client-ui-tool", { source: 'const x = "cua_run_code";' });

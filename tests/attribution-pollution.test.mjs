@@ -181,7 +181,7 @@ test("A. 批量注册 + tools/change 监听方读 tools：后续工具不误归�
 
 test("B. 旧 v3 污染缓存升级后 runtime 丢弃并重写 v4（正常条目不受影响）", async () => {
   const home = makeTmp("v3-cache");
-  mkdirSync(join(home, "dsh-capability-settings"), { recursive: true });
+  mkdirSync(join(home, "storages", "dsh-capability-settings"), { recursive: true });
   const cacheFile = attributionCacheFile(home);
   writeFileSync(
     cacheFile,
@@ -253,7 +253,7 @@ test("C. 包升级（version/mtime 变化）触发重扫：旧 literal 失效、
 
 test("D. 插件卸载（loader 条目消失）：包扫描与 runtime 条目从内存与磁盘清理", async () => {
   const home = makeTmp("uninstall");
-  mkdirSync(join(home, "dsh-capability-settings"), { recursive: true });
+  mkdirSync(join(home, "storages", "dsh-capability-settings"), { recursive: true });
   writeFileSync(
     attributionCacheFile(home),
     JSON.stringify({
@@ -294,7 +294,7 @@ test("D. 插件卸载（loader 条目消失）：包扫描与 runtime 条目从�
 
 test("E. 正常归属路径保持：缓存命中零扫描 + 正常 literal/runtime 可用", async () => {
   const home = makeTmp("normal");
-  mkdirSync(join(home, "dsh-capability-settings"), { recursive: true });
+  mkdirSync(join(home, "storages", "dsh-capability-settings"), { recursive: true });
   writeFileSync(
     attributionCacheFile(home),
     JSON.stringify({

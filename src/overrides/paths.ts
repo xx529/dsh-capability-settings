@@ -2,14 +2,14 @@
  * 默认关闭声明文件的位置解析（项目层 + 全局层）。
  *
  * **项目层统一存储（当前写入目标）**：
- *   `<dshHome>/dsh-capability-settings/capability-overrides.json`
+ *   `<dshHome>/storages/dsh-capability-settings/capability-overrides.json`
  *
  * 一个文件按**项目根**（`findProjectRoot(cwd)`）分 key，记录每个项目默认关闭的
  * MCP server / 技能清单（以及 B2 的「项目重新打开」名单）——不再散落在各个项目
  * 仓库里，也不随仓库被提交。
  *
  * **全局层（B2，v20.1 新增）**：
- *   `<dshHome>/dsh-capability-settings/capability-global-overrides.json`
+ *   `<dshHome>/storages/dsh-capability-settings/capability-global-overrides.json`
  *   `{ version: 1, skills: string[] }` = 全局默认关闭名单；工作区可用
  *   `enabledSkills` 重新打开。见 {@link globalOverridesFile}。
  *
@@ -22,10 +22,9 @@
 
 import { join } from "node:path";
 
-import { resolveDshHome } from "@deepseek-ai/dsh-home-paths";
-
 import { PROJECT_CONFIG_DIRS } from "../shared/config-location.js";
 import { findProjectRoot } from "../shared/project-root.js";
+import { pluginStorageFile } from "../shared/storage-paths.js";
 
 /** 声明文件的固定文件名（新旧位置同名）。 */
 export const OVERRIDES_FILE_NAME = "capability-overrides.json" as const;
@@ -36,16 +35,16 @@ export const OVERRIDES_DATA_DIR_NAME = "dsh-capability-settings" as const;
 /** 统一存储文件名。 */
 export const OVERRIDES_STORE_FILE_NAME = OVERRIDES_FILE_NAME;
 
-/** 统一存储文件：`<dshHome>/dsh-capability-settings/capability-overrides.json`。 */
+/** 统一存储文件：`<dshHome>/storages/dsh-capability-settings/capability-overrides.json`。 */
 export function overridesStoreFile(dshHome?: string): string {
-  return join(resolveDshHome(dshHome), OVERRIDES_DATA_DIR_NAME, OVERRIDES_STORE_FILE_NAME);
+  return pluginStorageFile(OVERRIDES_STORE_FILE_NAME, dshHome);
 }
 
 /** 全局覆盖文件名（B2：全局默认关闭名单，与项目统一存储同目录）。 */
 export const GLOBAL_OVERRIDES_FILE_NAME = "capability-global-overrides.json" as const;
 
 /**
- * 全局覆盖文件：`<dshHome>/dsh-capability-settings/capability-global-overrides.json`。
+ * 全局覆盖文件：`<dshHome>/storages/dsh-capability-settings/capability-global-overrides.json`。
  *
  * 与项目统一存储同目录、同权限（0600）；一个文件、不按项目分 key
  * （全局默认对所有项目生效，工作区可用 `enabledSkills` 重新打开）。
@@ -54,7 +53,7 @@ export const GLOBAL_OVERRIDES_FILE_NAME = "capability-global-overrides.json" as 
  * @returns 全局覆盖文件绝对路径
  */
 export function globalOverridesFile(dshHome?: string): string {
-  return join(resolveDshHome(dshHome), OVERRIDES_DATA_DIR_NAME, GLOBAL_OVERRIDES_FILE_NAME);
+  return pluginStorageFile(GLOBAL_OVERRIDES_FILE_NAME, dshHome);
 }
 
 /**

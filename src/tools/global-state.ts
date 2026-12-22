@@ -9,7 +9,7 @@
  *
  * 存储契约：
  *
- *   - 文件：`<dshHome>/dsh-capability-settings/tools-global.json`
+ *   - 文件：`<dshHome>/storages/dsh-capability-settings/tools-global.json`
  *     （与 `session-capabilities.json` / `jev.json` 同目录；目录 0700、文件 0600）；
  *   - 形状：`{ "version": 1, "disabled": ["<unit>", …] }`；`disabled` = **全局默认
  *     关闭**的开关单元 id 列表（缺省空表 = 全部启用）；
@@ -24,15 +24,13 @@
  */
 
 import { chmod, mkdir } from "node:fs/promises";
-import { join } from "node:path";
-
-import { resolveDshHome } from "@deepseek-ai/dsh-home-paths";
 
 import { atomicWriteText } from "../shared/atomic-write.js";
 import { errMessage } from "../shared/errors.js";
 import { withFileLock } from "../shared/file-lock.js";
 import { readJsonDocument } from "../shared/json-config.js";
 import { SESSION_STATE_DIR_NAME } from "../session-state.js";
+import { migrateLegacyConfigFiles, pluginStorageDir, pluginStorageFile } from "../shared/storage-paths.js";
 import {
   buildMirroredUnitList,
   canonicalizeUnitList,
@@ -55,14 +53,14 @@ const DIR_MODE = 0o700;
 /** 文件目标权限（与既有配置文件一致的最小权限）。 */
 const FILE_MODE = 0o600;
 
-/** 配置目录：`<dshHome>/dsh-capability-settings`。 */
+/** 配置目录：`<dshHome>/storages/dsh-capability-settings`。 */
 export function toolsGlobalDir(dshHome?: string): string {
-  return join(resolveDshHome(dshHome), TOOLS_GLOBAL_DIR_NAME);
+  return pluginStorageDir(dshHome);
 }
 
-/** 数据文件：`<dshHome>/dsh-capability-settings/tools-global.json`。 */
+/** 数据文件：`<dshHome>/storages/dsh-capability-settings/tools-global.json`。 */
 export function toolsGlobalFile(dshHome?: string): string {
-  return join(toolsGlobalDir(dshHome), TOOLS_GLOBAL_FILE_NAME);
+  return pluginStorageFile(TOOLS_GLOBAL_FILE_NAME, dshHome);
 }
 
 /** 结构化 logger 子集（与插件其它模块一致，缺省静默）。 */
@@ -146,6 +144,11 @@ function normalizeUnits(units: readonly unknown[]): string[] {
  * @param deps dsh home / 日志
  */
 export function createToolsGlobalStore(deps: ToolsGlobalStoreDeps = {}): ToolsGlobalStore {
+  try {
+    migrateLegacyConfigFiles(deps.dshHome);
+  } catch {
+    /* ignore */
+  }
   const logger = deps.logger;
   const filePath = toolsGlobalFile(deps.dshHome);
   const dir = toolsGlobalDir(deps.dshHome);

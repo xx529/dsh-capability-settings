@@ -8,13 +8,13 @@
  *
  * 存储契约：
  *
- *   - 文件：`<dshHome>/dsh-capability-settings/session-capabilities.json`
- *     （与 `jev.json` 同目录；目录 0700、文件 0600）；
- *   - 写入复用 `shared/atomic-write.ts` + `shared/file-lock.ts`（禁止裸写）；
- *   - 读：文件缺失 / 空 / JSON 损坏 / version 不认识 → 空表 + `warn`，
- *     不阻断 MCP 挂载与会话开关（等价于"没有显式覆盖"，跟随项目默认）；
- *   - 写：内存镜像权威，串行队列 + 文件锁内"读盘合并（保留其它实例写入的
- *     会话）→ 原子写"；写失败只 `warn`，**本次运行内仍生效**；
+ *   - SQLite：`<dshHome>/storages/dsh-capability-settings/capability-settings.sqlite3`
+ *     （`node:sqlite`，WAL；表 `sessions` + `session_toggles`，见 shared/capability-db.ts）；
+ *   - 旧文件 `<dshHome>/dsh-capability-settings/session-capabilities.json` 首次打开时
+ *     一次性导入（带 meta 标记，幂等），**旧文件保留**作为回滚备份；
+ *   - 写入按行 UPSERT / DELETE（只改变化的 session / toggle 行），不再整文件重写；
+ *   - 读：数据库缺失 / 损坏 → 空表 + `warn`，不阻断 MCP 挂载与会话开关；
+ *   - 写：内存镜像 + 行级事务；写失败只 `warn`，**本次运行内仍生效**；
  *   - **不存密钥、不存会话内容**：只有 sessionId、三个域的开关键、诊断用
  *     cwd / headerCreatedAt。
  *
@@ -47,14 +47,16 @@
  * @module dsh-capability-settings/session-state
  */
 
-import { chmod, mkdir } from "node:fs/promises";
 import { join } from "node:path";
+import type { DatabaseSync } from "node:sqlite";
 
-import { resolveDshHome } from "@deepseek-ai/dsh-home-paths";
-
-import { atomicWriteText } from "./shared/atomic-write.js";
+import {
+  capabilityDbFile,
+  legacyPluginDataDir,
+  pluginStorageDir,
+} from "./shared/storage-paths.js";
+import { getDbMeta, openCapabilityDatabase, setDbMeta } from "./shared/capability-db.js";
 import { errMessage } from "./shared/errors.js";
-import { withFileLock } from "./shared/file-lock.js";
 import { readJsonDocument } from "./shared/json-config.js";
 import {
   canonicalizeToggleKeys,
@@ -114,19 +116,24 @@ export const SESSION_STATE_FILE_NAME = "session-capabilities.json";
 /** 疑似已删除会话的默认宽限期（两阶段对账；24 小时）。 */
 export const SESSION_STATE_GRACE_MS = 24 * 60 * 60 * 1000;
 
-/** 目录目标权限。 */
-const DIR_MODE = 0o700;
-/** 文件目标权限（会话 id 与开关不算敏感，但与 jev.json 保持一致的最小权限）。 */
-const FILE_MODE = 0o600;
-
-/** 配置目录：`<dshHome>/dsh-capability-settings`。 */
+/** 配置目录：`<dshHome>/storages/dsh-capability-settings`。 */
 export function sessionStateDir(dshHome?: string): string {
-  return join(resolveDshHome(dshHome), SESSION_STATE_DIR_NAME);
+  return pluginStorageDir(dshHome);
 }
 
-/** 数据文件：`<dshHome>/dsh-capability-settings/session-capabilities.json`。 */
+/** SQLite 数据库：`<dshHome>/storages/dsh-capability-settings/capability-settings.sqlite3`。 */
+export function sessionStateDbFile(dshHome?: string): string {
+  return capabilityDbFile(dshHome);
+}
+
+/** 当前数据文件（SQLite 数据库；保留旧导出名）。 */
 export function sessionStateFile(dshHome?: string): string {
-  return join(sessionStateDir(dshHome), SESSION_STATE_FILE_NAME);
+  return capabilityDbFile(dshHome);
+}
+
+/** 旧 JSON 数据文件（只读迁移来源 / 回滚备份）：`<dshHome>/dsh-capability-settings/session-capabilities.json`。 */
+export function legacySessionStateFile(dshHome?: string): string {
+  return join(legacyPluginDataDir(dshHome), SESSION_STATE_FILE_NAME);
 }
 
 /** 写记录时一并保存的会话元数据（防 id 复用 / 诊断）。 */
@@ -317,8 +324,20 @@ export interface SessionStateStore {
   reconcile(input: SessionStateReconcileInput): Promise<SessionStateReconcileResult>;
   /** 当前内存镜像（只读副本；诊断 / 测试）。 */
   entries(): Readonly<Record<string, SessionStateEntry>>;
+  /** 会话摘要列表（按 updatedAt 降序；稳定分页）。 */
+  listSessions(limit?: number, offset?: number): SessionStateSummary[];
+  /** 会话记录总数（分页用）。 */
+  sessionCount(): number;
   /** 卸载：停止后续写入（进行中的写盘不会被打断）。 */
   dispose(): void;
+}
+
+/** 列表 / 分页用的会话摘要。 */
+export interface SessionStateSummary {
+  sessionId: string;
+  updatedAt: number;
+  cwd?: string;
+  missingSince?: number;
 }
 
 /** 空快照。 */
@@ -460,18 +479,161 @@ function isEmptyEntry(entry: SessionStateEntry): boolean {
  *
  * @param deps dsh home / 日志 / 时间源
  */
+/** 旧 JSON 导入标记（meta 表键）；写入后不再重复导入。 */
+const LEGACY_IMPORT_META_KEY = "migration.session-capabilities.v1";
+
+/** `sessions` 表行。 */
+interface SessionRow {
+  session_id: string;
+  updated_at: number;
+  header_created_at: number | null;
+  cwd: string | null;
+  derive_mode: string | null;
+  derived_mode: string | null;
+  derived_from: string | null;
+  derived_at: number | null;
+  derived_dynamic_json: string | null;
+  missing_since: number | null;
+}
+
+/** `session_toggles` 表行。 */
+interface ToggleRow {
+  session_id: string;
+  domain: "skills" | "mcp" | "tools";
+  toggle_key: string;
+  enabled: number;
+}
+
+function isDeriveModeValue(value: unknown): value is DeriveMode {
+  return value === "session" || value === "workspace" || value === "dynamic";
+}
+
+/** 深拷贝一个会话记录（用于计算行级 diff；记录很小）。 */
+function cloneEntry(entry: SessionStateEntry | undefined): SessionStateEntry | undefined {
+  return entry === undefined ? undefined : (JSON.parse(JSON.stringify(entry)) as SessionStateEntry);
+}
+
+/** 把一行 sessions 记录还原成内存形态。 */
+function decodeSessionRow(row: SessionRow): SessionStateEntry {
+  const entry: SessionStateEntry = { updatedAt: Number(row.updated_at ?? 0) };
+  if (typeof row.header_created_at === "number") entry.headerCreatedAt = row.header_created_at;
+  if (typeof row.cwd === "string" && row.cwd.length > 0) entry.cwd = row.cwd;
+  if (isDeriveModeValue(row.derive_mode)) entry.deriveMode = row.derive_mode;
+  if (isDeriveModeValue(row.derived_mode)) entry.derivedMode = row.derived_mode;
+  if (typeof row.derived_from === "string" && row.derived_from.length > 0) entry.derivedFrom = row.derived_from;
+  if (typeof row.derived_at === "number") entry.derivedAt = row.derived_at;
+  if (typeof row.derived_dynamic_json === "string" && row.derived_dynamic_json.length > 0) {
+    try {
+      const dynamic = sanitizeDynamicInfo(JSON.parse(row.derived_dynamic_json));
+      if (dynamic !== undefined) entry.derivedDynamic = dynamic;
+    } catch {
+      /* 损坏的派生展示信息忽略（不影响开关） */
+    }
+  }
+  if (typeof row.missing_since === "number") entry.missingSince = row.missing_since;
+  return entry;
+}
+
+/** 全量写一个会话（仅旧 JSON 导入 / 修复时用）。 */
+function fullUpsertSession(db: DatabaseSync, sessionId: string, entry: SessionStateEntry): void {
+  upsertSessionMeta(db, sessionId, entry);
+  db.prepare("DELETE FROM session_toggles WHERE session_id = ?").run(sessionId);
+  const insert = db.prepare(
+    "INSERT INTO session_toggles (session_id, domain, toggle_key, enabled) VALUES (?, ?, ?, ?)",
+  );
+  for (const domain of ["skills", "mcp", "tools"] as const) {
+    const toggles = entry[domain] ?? {};
+    for (const [key, enabled] of Object.entries(toggles)) {
+      insert.run(sessionId, domain, key, enabled ? 1 : 0);
+    }
+  }
+}
+
+/** UPSERT sessions 行的非开关列。 */
+function upsertSessionMeta(db: DatabaseSync, sessionId: string, entry: SessionStateEntry): void {
+  db.prepare(
+    `INSERT INTO sessions (
+       session_id, updated_at, header_created_at, cwd, derive_mode, derived_mode,
+       derived_from, derived_at, derived_dynamic_json, missing_since
+     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+     ON CONFLICT(session_id) DO UPDATE SET
+       updated_at = excluded.updated_at,
+       header_created_at = excluded.header_created_at,
+       cwd = excluded.cwd,
+       derive_mode = excluded.derive_mode,
+       derived_mode = excluded.derived_mode,
+       derived_from = excluded.derived_from,
+       derived_at = excluded.derived_at,
+       derived_dynamic_json = excluded.derived_dynamic_json,
+       missing_since = excluded.missing_since`,
+  ).run(
+    sessionId,
+    entry.updatedAt ?? 0,
+    entry.headerCreatedAt ?? null,
+    entry.cwd ?? null,
+    entry.deriveMode ?? null,
+    entry.derivedMode ?? null,
+    entry.derivedFrom ?? null,
+    entry.derivedAt ?? null,
+    entry.derivedDynamic !== undefined ? JSON.stringify(entry.derivedDynamic) : null,
+    entry.missingSince ?? null,
+  );
+}
+
+/** 按行 diff 写一个会话：会话元数据 UPSERT + 只改变化的 toggle 行；undefined = 删除。 */
+function writeSessionDiff(
+  db: DatabaseSync,
+  sessionId: string,
+  before: SessionStateEntry | undefined,
+  after: SessionStateEntry | undefined,
+): void {
+  if (after === undefined) {
+    db.prepare("DELETE FROM sessions WHERE session_id = ?").run(sessionId);
+    return;
+  }
+  upsertSessionMeta(db, sessionId, after);
+  const upsertToggle = db.prepare(
+    `INSERT INTO session_toggles (session_id, domain, toggle_key, enabled) VALUES (?, ?, ?, ?)
+     ON CONFLICT(session_id, domain, toggle_key) DO UPDATE SET enabled = excluded.enabled`,
+  );
+  const deleteToggle = db.prepare(
+    "DELETE FROM session_toggles WHERE session_id = ? AND domain = ? AND toggle_key = ?",
+  );
+  for (const domain of ["skills", "mcp", "tools"] as const) {
+    const previous = before?.[domain] ?? {};
+    const next = after[domain] ?? {};
+    for (const key of new Set([...Object.keys(previous), ...Object.keys(next)])) {
+      const nextValue = next[key];
+      if (nextValue === undefined) {
+        if (Object.hasOwn(previous, key)) deleteToggle.run(sessionId, domain, key);
+      } else if (previous[key] !== nextValue) {
+        upsertToggle.run(sessionId, domain, key, nextValue ? 1 : 0);
+      }
+    }
+  }
+}
+
+/**
+ * 构造会话级开关存储。
+ *
+ * 单实例语义：MCP loader 与 Skills 会话注册表必须共用**同一个** store
+ * （组合根注入），否则两个域的内存镜像会互相覆盖。
+ *
+ * @param deps dsh home / 日志 / 时间源
+ */
 export function createSessionState(deps: SessionStateDeps = {}): SessionStateStore {
   const logger = deps.logger;
   const now = deps.now ?? (() => Date.now());
-  const filePath = sessionStateFile(deps.dshHome);
-  /** 内存镜像（磁盘 + 本次运行内的改动；写盘后与磁盘合并结果同步）。 */
+  const filePath = capabilityDbFile(deps.dshHome);
+  const legacyFile = legacySessionStateFile(deps.dshHome);
+  /** 内存镜像（数据库 + 本次运行内的改动）。 */
   let image: SessionStateSnapshot = emptySnapshot();
-  /** 本次运行内删除过的会话 id：写盘合并时用来压过磁盘上的旧条目。 */
-  const deleted = new Set<string>();
   /** 懒加载 promise（失败也 resolve，避免每次调用重试）。 */
   let loaded: Promise<void> | undefined;
-  /** 写盘串行队列。 */
-  let queue: Promise<void> = Promise.resolve();
+  let database: DatabaseSync | undefined;
+  let databaseFailed = false;
+  /** 本次待落盘的变化：sessionId → 修改前的内存记录（undefined 表示新建）。 */
+  const pendingBefore = new Map<string, SessionStateEntry | undefined>();
   let disposed = false;
 
   /** 日志 warn 包装（缺省静默）。 */
@@ -479,11 +641,93 @@ export function createSessionState(deps: SessionStateDeps = {}): SessionStateSto
     logger?.warn?.(message);
   }
 
-  /** 读盘并清洗；失败降级为空表（不影响功能，只是没有显式覆盖）。 */
+  /** 取（或打开）SQLite 连接；失败只 warn 一次并降级为内存态。 */
+  function getDb(): DatabaseSync | undefined {
+    if (database !== undefined) return database;
+    if (databaseFailed) return undefined;
+    try {
+      database = openCapabilityDatabase(deps.dshHome);
+      return database;
+    } catch (error) {
+      databaseFailed = true;
+      warn(`capability-panel: 无法打开会话能力数据库，本次运行仅内存生效（${errMessage(error)}）`);
+      return undefined;
+    }
+  }
+
+  /** 旧 JSON 一次性导入（幂等；旧文件保留）。 */
+  async function importLegacyOnce(db: DatabaseSync): Promise<void> {
+    if (getDbMeta(db, LEGACY_IMPORT_META_KEY) !== undefined) return;
+    let snapshot = emptySnapshot();
+    let imported = false;
+    try {
+      const raw = await readJsonDocument(legacyFile, "session capabilities");
+      if (raw !== undefined) {
+        snapshot = sanitizeSnapshot(raw);
+        imported = true;
+      }
+    } catch (error) {
+      // 旧文件损坏 / 版本不认识：不写导入标记（下次启动再试），也不阻断运行。
+      warn(`capability-panel: 旧会话能力文件导入失败，旧文件保留（${errMessage(error)}）`);
+      return;
+    }
+    db.exec("BEGIN IMMEDIATE");
+    try {
+      // 并发下另一个连接可能已完成导入：锁内复查标记。
+      if (getDbMeta(db, LEGACY_IMPORT_META_KEY) !== undefined) {
+        db.exec("COMMIT");
+        return;
+      }
+      for (const [sessionId, entry] of Object.entries(snapshot.sessions)) fullUpsertSession(db, sessionId, entry);
+      setDbMeta(
+        db,
+        LEGACY_IMPORT_META_KEY,
+        JSON.stringify({ at: now(), sessions: Object.keys(snapshot.sessions).length, imported }),
+      );
+      db.exec("COMMIT");
+    } catch (error) {
+      try {
+        db.exec("ROLLBACK");
+      } catch {
+        /* ignore */
+      }
+      throw error;
+    }
+    if (imported) {
+      logger?.info?.(
+        `capability-panel: 已将 ${Object.keys(snapshot.sessions).length} 条会话能力记录从旧 JSON 导入 SQLite（旧文件保留）`,
+      );
+    }
+  }
+
+  /** 从数据库读取完整镜像。 */
+  function readAll(db: DatabaseSync): void {
+    const next = emptySnapshot();
+    const rows = db.prepare("SELECT * FROM sessions").all() as unknown as SessionRow[];
+    for (const row of rows) next.sessions[row.session_id] = decodeSessionRow(row);
+    const toggles = db
+      .prepare("SELECT session_id, domain, toggle_key, enabled FROM session_toggles ORDER BY session_id, domain, toggle_key")
+      .all() as unknown as ToggleRow[];
+    for (const row of toggles) {
+      const entry = next.sessions[row.session_id];
+      if (entry === undefined) continue; // 外键保证不该出现；防御孤立行
+      const togglesForDomain = entry[row.domain] ?? {};
+      togglesForDomain[row.toggle_key] = row.enabled === 1;
+      entry[row.domain] = togglesForDomain;
+    }
+    image = next;
+  }
+
+  /** 加载（幂等）：打开数据库 → 旧 JSON 导入 → 读镜像。 */
   async function load(): Promise<void> {
     try {
-      const raw = await readJsonDocument(filePath, "session capabilities");
-      image = raw === undefined ? emptySnapshot() : sanitizeSnapshot(raw);
+      const db = getDb();
+      if (db === undefined) {
+        image = emptySnapshot();
+        return;
+      }
+      await importLegacyOnce(db);
+      readAll(db);
     } catch (error) {
       warn(`capability-panel: 读取会话能力开关失败，按空表继续（${errMessage(error)}）`);
       image = emptySnapshot();
@@ -494,6 +738,48 @@ export function createSessionState(deps: SessionStateDeps = {}): SessionStateSto
   function ready(): Promise<void> {
     loaded ??= load();
     return loaded;
+  }
+
+  /** 记录修改前的状态（同一事务窗口内只记第一次）。 */
+  function markDirty(sessionId: string): void {
+    if (!pendingBefore.has(sessionId)) pendingBefore.set(sessionId, cloneEntry(image.sessions[sessionId]));
+  }
+
+  /** 把 pendingBefore 里的会话按行 diff 写入数据库（一个事务）。 */
+  function flush(): void {
+    const db = database;
+    if (db === undefined || pendingBefore.size === 0) {
+      if (db === undefined || disposed) pendingBefore.clear();
+      return;
+    }
+    if (disposed) {
+      pendingBefore.clear();
+      return;
+    }
+    const entries = [...pendingBefore.entries()];
+    pendingBefore.clear();
+    try {
+      db.exec("BEGIN IMMEDIATE");
+      try {
+        for (const [sessionId, before] of entries) {
+          writeSessionDiff(db, sessionId, before, image.sessions[sessionId]);
+        }
+        db.exec("COMMIT");
+      } catch (error) {
+        try {
+          db.exec("ROLLBACK");
+        } catch {
+          /* ignore */
+        }
+        throw error;
+      }
+    } catch (error) {
+      warn(`capability-panel: 保存会话能力开关失败（仅本次运行内生效，重启后会丢失该次修改）：${errMessage(error)}`);
+      // 保留修改前快照，下一次写入时从已落盘状态继续 diff。
+      for (const [sessionId, before] of entries) {
+        if (!pendingBefore.has(sessionId)) pendingBefore.set(sessionId, before);
+      }
+    }
   }
 
   /** 取 / 建记录（不落盘）。 */
@@ -507,7 +793,7 @@ export function createSessionState(deps: SessionStateDeps = {}): SessionStateSto
     return entry;
   }
 
-  /** 写 / 清除一个开关键（不落盘）。 */
+  /** 写 / 清除一个开关键（内存；调用方负责 markDirty + flush）。 */
   function writeToggle(
     sessionId: string,
     field: "skills" | "mcp" | "tools",
@@ -516,6 +802,7 @@ export function createSessionState(deps: SessionStateDeps = {}): SessionStateSto
     meta?: SessionStateMeta,
   ): void {
     if (key.length === 0) return;
+    markDirty(sessionId);
     const entry = ensureEntry(sessionId, meta);
     const toggles = entry[field] ?? {};
     /** Tools 域：规范键 + 旧键镜像双写（可回滚）；未知键原样写。 */
@@ -536,52 +823,7 @@ export function createSessionState(deps: SessionStateDeps = {}): SessionStateSto
     else delete entry[field];
     if (isEmptyEntry(entry)) {
       delete image.sessions[sessionId];
-      // 记录"本进程删除了该条目"：写盘合并时压过磁盘上的旧副本，
-      // 否则刚清空的记录会被合并逻辑当成"其它实例写入的新条目"复活。
-      deleted.add(sessionId);
     }
-  }
-
-  /** 写盘本体：锁内读盘合并（保留其它实例写入、本进程未删除的会话）→ 原子写。 */
-  async function writeSnapshot(): Promise<void> {
-    try {
-      await withFileLock(filePath, async () => {
-        let diskSessions: Record<string, SessionStateEntry> = {};
-        try {
-          const raw = await readJsonDocument(filePath, "session capabilities");
-          if (raw !== undefined) diskSessions = sanitizeSnapshot(raw).sessions;
-        } catch (error) {
-          // 磁盘上是旧版本 / 损坏文件：以内存镜像为准覆盖（读失败已在 load 里 warn 过）。
-          warn(`capability-panel: 合并会话能力开关时读取旧文件失败，改为整份覆盖（${errMessage(error)}）`);
-          diskSessions = {};
-        }
-        const merged: SessionStateSnapshot = { version: SESSION_STATE_VERSION, sessions: {} };
-        for (const [sessionId, entry] of Object.entries(diskSessions)) {
-          if (deleted.has(sessionId)) continue;
-          if (image.sessions[sessionId] !== undefined) continue;
-          merged.sessions[sessionId] = entry;
-        }
-        for (const [sessionId, entry] of Object.entries(image.sessions)) merged.sessions[sessionId] = entry;
-        await mkdir(sessionStateDir(deps.dshHome), { recursive: true, mode: DIR_MODE });
-        await chmod(sessionStateDir(deps.dshHome), DIR_MODE).catch(() => undefined);
-        await atomicWriteText(filePath, `${JSON.stringify(merged, null, 2)}\n`, "session-capabilities", { mode: FILE_MODE });
-        image = merged;
-        deleted.clear();
-      });
-    } catch (error) {
-      warn(`capability-panel: 保存会话能力开关失败（仅本次运行内生效，重启后会丢失该次修改）：${errMessage(error)}`);
-    }
-  }
-
-  /** 排队写盘（串行；失败不抛）。 */
-  function persist(): Promise<void> {
-    if (disposed) return Promise.resolve();
-    const run = queue.then(writeSnapshot, writeSnapshot);
-    queue = run.then(
-      () => undefined,
-      () => undefined,
-    );
-    return run;
   }
 
   return {
@@ -627,18 +869,17 @@ export function createSessionState(deps: SessionStateDeps = {}): SessionStateSto
 
     async setDeriveMode(sessionId, mode, meta): Promise<void> {
       await ready();
+      markDirty(sessionId);
       const entry = ensureEntry(sessionId, meta);
       if (mode === undefined) delete entry.deriveMode;
       else entry.deriveMode = mode;
-      if (isEmptyEntry(entry)) {
-        delete image.sessions[sessionId];
-        deleted.add(sessionId);
-      }
-      await persist();
+      if (isEmptyEntry(entry)) delete image.sessions[sessionId];
+      flush();
     },
 
     async seedDerived(sessionId, from, mode, toggles, meta, dynamic): Promise<void> {
       await ready();
+      markDirty(sessionId);
       const entry = ensureEntry(sessionId, meta);
       entry.derivedMode = mode;
       entry.derivedFrom = from;
@@ -661,7 +902,7 @@ export function createSessionState(deps: SessionStateDeps = {}): SessionStateSto
         delete entry.mcp;
         delete entry.tools;
       }
-      await persist();
+      flush();
     },
 
     async inheritToggles(sessionId, toggles, meta): Promise<void> {
@@ -671,6 +912,7 @@ export function createSessionState(deps: SessionStateDeps = {}): SessionStateSto
       const tools = { ...(toggles.tools ?? {}) };
       // 三域都没有可复制的显式覆盖 ⇒ 不建记录（新会话按默认值启动即可）。
       if (Object.keys(skills).length === 0 && Object.keys(mcp).length === 0 && Object.keys(tools).length === 0) return;
+      markDirty(sessionId);
       const entry = ensureEntry(sessionId, meta);
       if (Object.keys(skills).length > 0) entry.skills = skills;
       else delete entry.skills;
@@ -678,7 +920,7 @@ export function createSessionState(deps: SessionStateDeps = {}): SessionStateSto
       else delete entry.mcp;
       if (Object.keys(tools).length > 0) entry.tools = tools;
       else delete entry.tools;
-      await persist();
+      flush();
     },
 
     async migrateToolsUnits(): Promise<MigrationReport> {
@@ -688,7 +930,7 @@ export function createSessionState(deps: SessionStateDeps = {}): SessionStateSto
       const mirrors: Array<{ unit: string; legacy: string }> = [];
       let rewritten = 0;
       let changed = false;
-      for (const entry of Object.values(image.sessions)) {
+      for (const [sessionId, entry] of Object.entries(image.sessions)) {
         const raw = entry.tools;
         if (raw === undefined) continue;
         // settled 判定：所有 plugin: 键都是规范形态且镜像齐全。
@@ -737,10 +979,11 @@ export function createSessionState(deps: SessionStateDeps = {}): SessionStateSto
             mirrors.push({ unit, legacy: `plugin:${mirror}` });
           }
         }
+        markDirty(sessionId);
         entry.tools = next;
         changed = true;
       }
-      if (changed) await persist();
+      if (changed) flush();
       return { changed, rewritten, unknown: [...new Set(unknown)], mirrors };
     },
 
@@ -753,9 +996,9 @@ export function createSessionState(deps: SessionStateDeps = {}): SessionStateSto
         entry.headerCreatedAt !== meta.headerCreatedAt
       ) {
         // sessionId 复用：旧记录不属于这个会话，丢弃。
+        markDirty(sessionId);
         delete image.sessions[sessionId];
-        deleted.add(sessionId);
-        void persist();
+        flush();
         return false;
       }
       return true;
@@ -764,19 +1007,19 @@ export function createSessionState(deps: SessionStateDeps = {}): SessionStateSto
     async setSkill(sessionId, name, enabled, meta): Promise<void> {
       await ready();
       writeToggle(sessionId, "skills", name, enabled, meta);
-      await persist();
+      flush();
     },
 
     async setMcp(sessionId, toggleKey, enabled, meta): Promise<void> {
       await ready();
       writeToggle(sessionId, "mcp", toggleKey, enabled, meta);
-      await persist();
+      flush();
     },
 
     async setTool(sessionId, unitKey, enabled, meta): Promise<void> {
       await ready();
       writeToggle(sessionId, "tools", unitKey, enabled, meta);
-      await persist();
+      flush();
     },
 
     async setToggles(sessionId, domain, entries, meta): Promise<void> {
@@ -785,18 +1028,25 @@ export function createSessionState(deps: SessionStateDeps = {}): SessionStateSto
       const keys = Object.keys(entries);
       if (keys.length === 0) return;
       for (const key of keys) writeToggle(sessionId, domain, key, entries[key], meta);
-      await persist();
+      flush();
     },
 
     async forget(sessionId): Promise<void> {
       await ready();
-      const existed = image.sessions[sessionId] !== undefined;
-      delete image.sessions[sessionId];
-      deleted.add(sessionId);
-      if (existed) await persist();
-      // 内存里本就没有：磁盘上若有该条目是其它实例写的新数据，不该删除；
-      // 只撤销本进程的删除标记（不能 clear，否则会误伤其它待删 id）。
-      else deleted.delete(sessionId);
+      if (image.sessions[sessionId] !== undefined) {
+        markDirty(sessionId);
+        delete image.sessions[sessionId];
+        flush();
+        return;
+      }
+      // 内存没有、但数据库可能有（另一个实例刚写入）：显式删除仍然生效。
+      const db = database;
+      if (db === undefined) return;
+      try {
+        db.prepare("DELETE FROM sessions WHERE session_id = ?").run(sessionId);
+      } catch (error) {
+        warn(`capability-panel: 删除会话能力记录失败（${errMessage(error)}）`);
+      }
     },
 
     async reconcile(input): Promise<SessionStateReconcileResult> {
@@ -806,7 +1056,6 @@ export function createSessionState(deps: SessionStateDeps = {}): SessionStateSto
       const missing: string[] = [];
       const removed: string[] = [];
       const retained: string[] = [];
-      let changed = false;
       let checked = 0;
       for (const [sessionId, entry] of Object.entries(image.sessions)) {
         checked += 1;
@@ -814,8 +1063,8 @@ export function createSessionState(deps: SessionStateDeps = {}): SessionStateSto
         if (input.liveIds.has(sessionId)) {
           retained.push(sessionId);
           if (entry.missingSince !== undefined) {
+            markDirty(sessionId);
             delete entry.missingSince;
-            changed = true;
           }
           continue;
         }
@@ -833,8 +1082,8 @@ export function createSessionState(deps: SessionStateDeps = {}): SessionStateSto
         if (exists) {
           retained.push(sessionId);
           if (entry.missingSince !== undefined) {
+            markDirty(sessionId);
             delete entry.missingSince;
-            changed = true;
           }
           continue;
         }
@@ -842,30 +1091,73 @@ export function createSessionState(deps: SessionStateDeps = {}): SessionStateSto
         if (!input.allowDelete) {
           // disposed 触发的核对：只标记，交给下一次允许删除的对账。
           if (entry.missingSince === undefined) {
+            markDirty(sessionId);
             entry.missingSince = timestamp;
-            changed = true;
           }
           continue;
         }
         if (entry.missingSince === undefined) {
           // 第一阶段：首次发现缺失，只打标记。
+          markDirty(sessionId);
           entry.missingSince = timestamp;
-          changed = true;
           continue;
         }
         if (timestamp - entry.missingSince >= graceMs) {
+          markDirty(sessionId);
           delete image.sessions[sessionId];
-          deleted.add(sessionId);
           removed.push(sessionId);
-          changed = true;
+          continue;
         }
       }
-      if (changed) await persist();
+      flush();
       return { checked, missing, removed, retained };
     },
 
     entries(): Readonly<Record<string, SessionStateEntry>> {
       return { ...image.sessions };
+    },
+
+    listSessions(limit = 50, offset = 0): SessionStateSummary[] {
+      const safeLimit = Math.max(0, Math.trunc(limit));
+      const safeOffset = Math.max(0, Math.trunc(offset));
+      if (safeLimit === 0) return [];
+      const db = database;
+      if (db !== undefined) {
+        const rows = db
+          .prepare(
+            `SELECT session_id, updated_at, cwd, missing_since FROM sessions
+             ORDER BY updated_at DESC, session_id ASC LIMIT ? OFFSET ?`,
+          )
+          .all(safeLimit, safeOffset) as unknown as Array<{
+          session_id: string;
+          updated_at: number;
+          cwd: string | null;
+          missing_since: number | null;
+        }>;
+        return rows.map((row) => ({
+          sessionId: row.session_id,
+          updatedAt: Number(row.updated_at ?? 0),
+          ...(typeof row.cwd === "string" && row.cwd.length > 0 ? { cwd: row.cwd } : {}),
+          ...(typeof row.missing_since === "number" ? { missingSince: row.missing_since } : {}),
+        }));
+      }
+      return Object.entries(image.sessions)
+        .map(([sessionId, entry]) => ({
+          sessionId,
+          updatedAt: entry.updatedAt,
+          ...(entry.cwd !== undefined ? { cwd: entry.cwd } : {}),
+          ...(entry.missingSince !== undefined ? { missingSince: entry.missingSince } : {}),
+        }))
+        .sort((left, right) => right.updatedAt - left.updatedAt || left.sessionId.localeCompare(right.sessionId))
+        .slice(safeOffset, safeOffset + safeLimit);
+    },
+
+    sessionCount(): number {
+      if (database !== undefined) {
+        const row = database.prepare("SELECT COUNT(*) AS count FROM sessions").get() as { count?: number } | undefined;
+        return Number(row?.count ?? 0);
+      }
+      return Object.keys(image.sessions).length;
     },
 
     dispose(): void {

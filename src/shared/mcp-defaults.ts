@@ -3,7 +3,7 @@
  *
  * 存储位置（见 `overrides/*`）：
  *
- *   - 全局默认关闭名单：`<dshHome>/dsh-capability-settings/capability-global-overrides.json`
+ *   - 全局默认关闭名单：`<dshHome>/storages/dsh-capability-settings/capability-global-overrides.json`
  *     的 `mcp: string[]`（v20.2 新增层，serverName 名单）；
  *   - 工作区覆盖：同一 dsh home 下 `capability-overrides.json` 里
  *     `projects.<项目根>.mcp`（本工作区关闭）与 `.enabledMcp`
