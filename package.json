@@ -1,9 +1,9 @@
 {
   "name": "dsh-capability-settings",
   "description": "dsh plugin: browse and manage project-level and global capabilities (skills, MCP servers, …) from the web GUI",
-  "version": "1.22.0",
+  "version": "1.22.1",
   "engines": {
-    "dsh": ">=0.2.0-rc.2 <0.4.0"
+    "dsh": ">=0.2.0-rc.2 <0.4.0 || >=0.3.0-rc.5 <0.4.0"
   },
   "type": "module",
   "main": "lib/index.js",
@@ -59,13 +59,13 @@
   },
   "peerDependencies": {
     "@deepseek-ai/cordis": ">=4.0.4 <5.0.0",
-    "@deepseek-ai/dsh-api-remotes": ">=0.2.0-rc.1 <0.4.0",
-    "@deepseek-ai/dsh-client-connection": ">=0.2.0-rc.1 <0.4.0",
-    "@deepseek-ai/dsh-client-locale": ">=0.2.0-rc.1 <0.4.0",
-    "@deepseek-ai/dsh-client-ui-primitives": ">=0.2.0-rc.1 <0.4.0",
-    "@deepseek-ai/dsh-client-ui-renderer": ">=0.2.0-rc.1 <0.4.0",
-    "@deepseek-ai/dsh-client-ui-slots": ">=0.2.0-rc.1 <0.4.0",
-    "@deepseek-ai/dsh-skill": ">=0.2.0-rc.1 <0.4.0",
+    "@deepseek-ai/dsh-api-remotes": ">=0.2.0-rc.1 <0.4.0 || >=0.3.0-rc.5 <0.4.0",
+    "@deepseek-ai/dsh-client-connection": ">=0.2.0-rc.1 <0.4.0 || >=0.3.0-rc.5 <0.4.0",
+    "@deepseek-ai/dsh-client-locale": ">=0.2.0-rc.1 <0.4.0 || >=0.3.0-rc.5 <0.4.0",
+    "@deepseek-ai/dsh-client-ui-primitives": ">=0.2.0-rc.1 <0.4.0 || >=0.3.0-rc.5 <0.4.0",
+    "@deepseek-ai/dsh-client-ui-renderer": ">=0.2.0-rc.1 <0.4.0 || >=0.3.0-rc.5 <0.4.0",
+    "@deepseek-ai/dsh-client-ui-slots": ">=0.2.0-rc.1 <0.4.0 || >=0.3.0-rc.5 <0.4.0",
+    "@deepseek-ai/dsh-skill": ">=0.2.0-rc.1 <0.4.0 || >=0.3.0-rc.5 <0.4.0",
     "react": "^18.2.0 || ^19.0.0"
   },
   "devDependencies": {
