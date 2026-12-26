@@ -60,6 +60,20 @@ export const SHADOW_METADATA_KEY = "capability-panel/shadow";
 export const PRESET_GLOBAL_TOGGLE_BLOCKED_REASON =
   "该技能由预设（preset）自带的技能提供器注入，同层优先级高于本插件的 shadow，无法通过能力面板关闭";
 
+/**
+ * 同层 runtime 冲突无法用 shadow 关闭时的可读原因（v1.22.2）。
+ *
+ * 背景：宿主 `SkillRegistry.register()` 对**同一层**同名 runtime 条目「先到先得」
+ * ——已有条目时直接返回 no-op disposer（warn 不抛）。第三方插件（如 browser-skill）
+ * 在每个 agent 的 ctx 上注册 runtime 技能后，本插件在同层注册的 shadow 无法覆盖，
+ * 写入后的 read-after 校验必然失败，旧实现会让整个 `jev.apply` 回滚。
+ *
+ * 这类名字必须在枚举 / 计划阶段就判为不可禁用（`runtimeShadowBlocked`），并保留
+ * 可观测性（视图字段 / Jev `applicable=false` + reason / apply 结果名单）。
+ */
+export const SAME_SCOPE_RUNTIME_REASON =
+  "该技能由同作用域 runtime 注册提供（同层同名 runtime 先到先得），本插件的 shadow 无法覆盖，无法在本会话禁用";
+
 /** 判断一个 registry 摘要条目是否是**本插件自己**注册的 shadow。 */
 export function isOwnShadow(entry: { provider?: string; description?: string } | undefined): boolean {
   return entry?.provider === "runtime" && entry?.description === SHADOW_DESCRIPTION;
@@ -216,6 +230,20 @@ export interface SkillRegistryBridge {
    * registry 不可用 / snapshot 失败返回 undefined（调用方保持旧行为）。
    */
   hostInjectedNames(agent: unknown, sessionId: string | undefined, cwd?: string): Promise<Set<string> | undefined>;
+  /**
+   * v1.22.2：同层 runtime 冲突名集合（只读）。
+   *
+   * 返回在 agent 的**精确 scope 层**已有、且**不是**本插件 shadow 的 runtime 注册
+   * （`ctx.skills.register()`）的名字。宿主对同层同名 runtime 条目「先到先得」：
+   * 已有条目时 `register()` 直接返回 no-op disposer，本插件的 shadow 永远无法覆盖。
+   * 枚举 / 计划阶段据此把这些名字判为不可禁用（`runtimeShadowBlocked`），不再让
+   * 写入后的 read-after 校验把它们算进失败名单并回滚整个 apply。
+   *
+   * 读取的是宿主 registry 的精确 scope 层（`layers.peek(agent).runtime`，只读、
+   * 不创建层）。宿主内部结构不可用 / 形状漂移 / 抛错时返回 `undefined` ——
+   * 调用方保持旧行为（运行期 read-after 校验兜底，不静默假成功）。
+   */
+  sameScopeRuntimeConflicts?(agent: unknown): Set<string> | undefined;
   /**
    * 面板**全局视图**的宿主注入行（v26 统一入口）。
    *
@@ -828,6 +856,46 @@ export function createSkillRegistryBridge(deps: SkillRegistryBridgeDeps): SkillR
     return names;
   }
 
+  /**
+   * 同层 runtime 冲突名（只读）：宿主 `SkillRegistry` 的精确 scope 层
+   * （`layers.peek(agent).runtime`）里已有、且不是本插件 shadow 的 runtime 条目。
+   *
+   * 宿主 `layers` 是运行时字段（TS `private`，非公开 API）：缺失 / 形状漂移 /
+   * 抛错一律返回 undefined，由调用方降级回运行期 read-after 校验。
+   * `peek(agent)` 只读不建层；没有该 agent 的层 ⇒ 空集（无冲突）。
+   */
+  function sameScopeRuntimeConflicts(agent: unknown): Set<string> | undefined {
+    if (agent === undefined || agent === null) return undefined;
+    const skills = service() as
+      | (HostSkillsService & {
+          layers?: {
+            peek?: (
+              scope: unknown,
+            ) => { runtime?: Map<string, { provider?: string; description?: string }> } | undefined;
+          };
+        })
+      | undefined;
+    if (skills === undefined) return undefined;
+    try {
+      const layers = skills.layers;
+      if (layers === undefined || layers === null || typeof layers.peek !== "function") return undefined;
+      const layer = layers.peek(agent);
+      if (layer === undefined) return new Set<string>();
+      const runtime = layer.runtime;
+      if (runtime === undefined || runtime === null || typeof runtime.entries !== "function") return undefined;
+      const conflicts = new Set<string>();
+      for (const [name, definition] of runtime) {
+        if (typeof name !== "string" || name.length === 0) continue;
+        // 本插件自己的 shadow 也在同一张 runtime 表里：它不是冲突（已成功遮蔽）。
+        if (isOwnShadow(definition)) continue;
+        conflicts.add(name);
+      }
+      return conflicts;
+    } catch {
+      return undefined;
+    }
+  }
+
   /** 面板全局视图的宿主注入行（从 live agent scope 补 preset 层）。 */
   async function hostPanelRows(input: {
     cwd?: string;
@@ -1336,6 +1404,7 @@ export function createSkillRegistryBridge(deps: SkillRegistryBridgeDeps): SkillR
     globalInjected,
     injectedNames,
     hostInjectedNames,
+    sameScopeRuntimeConflicts,
     hostPanelRows,
     inspectName,
     readDetail,

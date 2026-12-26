@@ -149,6 +149,21 @@ export interface InjectedSkillFields {
   canToggleGlobal?: boolean;
   /** 不可全局切换的可读原因（`canToggleGlobal === false` 时给 UI 的禁用提示）。 */
   globalToggleBlockedReason?: string;
+  // -------------------------------------------------------------------------
+  // 同层 runtime 冲突（v1.22.2，仅会话视图可判定）
+  // -------------------------------------------------------------------------
+  /**
+   * true = 该技能名在 agent 的**精确 scope 层**已有非本插件的 runtime 注册
+   * （`ctx.skills.register()`）。宿主对同层同名 runtime 条目「先到先得」，本插件
+   * 的 shadow 注册拿不到效果 ⇒ 本会话无法禁用。
+   *
+   * 同时 `canToggleInSession=false`、`enabledInSession=true`（runtime 条目实际
+   * 生效）；Jev 枚举把它判为 `applicable=false`，`reason="same-scope-runtime"`。
+   * 仅 `skills.sessionList`（live agent 的会话视图）会带；全局 / 工作区视图缺省。
+   */
+  runtimeShadowBlocked?: true;
+  /** `runtimeShadowBlocked=true` 时的可读原因（UI tooltip / 诊断文案）。 */
+  runtimeShadowBlockedReason?: string;
 }
 
 /** 面板列表中的一行摘要（受管根目录磁盘视图 + 宿主 registry 注入条目的合并结果）。 */

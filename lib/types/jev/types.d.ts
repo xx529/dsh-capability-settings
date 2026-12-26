@@ -157,7 +157,9 @@ export interface JevRankInput {
     draft: string;
 }
 /** 一条能力在会话里的可应用原因（不可应用时写进 `reason`）。 */
-export type JevApplySkipReason = "unknown-id" | "hard-disabled" | "not-restrictable" | "not-toggleable" | "host-injected" | "shadowed" | "already-applied";
+export type JevApplySkipReason = "unknown-id" | "hard-disabled" | "not-restrictable" | "not-toggleable" | "host-injected" | "shadowed"
+/** v1.22.2：同层 runtime 注册冲突（同层同名 runtime 先到先得，shadow 无法覆盖）→ 不参与禁用。 */
+ | "same-scope-runtime" | "already-applied";
 /**
  * 注入来源的展示字段（additive；磁盘行不带）。
  *
@@ -285,6 +287,18 @@ export type JevApplyResult = {
     failed?: JevApplyFailed[];
     /** additive：回滚细节/诊断（脱敏）。 */
     errors?: string[];
+    /**
+     * additive（v1.22.2）：因「同层 runtime 注册冲突」而**不参与禁用**的技能。
+     *
+     * 这些技能名在 agent 的精确 scope 层已有非本插件的 runtime 注册（宿主同层
+     * 同名 runtime 先到先得，本插件的 shadow 无法覆盖），枚举阶段已判
+     * `applicable=false` / `reason="same-scope-runtime"`，因此不会进入关闭计划，
+     * 也不会进 `failed`。仅在非空时出现（旧客户端忽略即可）。
+     */
+    runtimeShadowBlocked?: Array<{
+        id: string;
+        name: string;
+    }>;
     /**
      * additive（task-47）：宿主测得的 apply 总耗时（枚举 + 批量写入，毫秒）。
      *

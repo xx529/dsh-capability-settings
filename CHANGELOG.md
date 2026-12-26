@@ -5,6 +5,20 @@
 
 ## [Unreleased]
 
+## [1.22.2] - 2026-12-27
+
+### 修复
+
+- **同层 runtime 技能（如 `browser-skill`）导致能力面板 `jev.apply` 整批回滚（apply_failed / write-failed）**：
+  - 根因：第三方插件在**每个 agent 的 ctx（精确 scope 层）**里用 `ctx.skills.register()` 注册 runtime 技能；宿主 `SkillRegistry.register()` 对同层同名 runtime 条目「先到先得」（已有条目时返回 no-op disposer，warn 不抛）。旧实现把这类技能当普通可禁用项：apply 关闭它们时注册 shadow 拿不到效果 → read-after 校验失败（`skill "..." 由同作用域已注册的运行时条目提供，无法在本会话禁用`）→ 整批写入按前态回滚（`applied=0`、`failed` 1 项）。`dsh-commander` 只看 `failed.length` 又丢掉了 `errors`，于是只看到 `write-failed / capability apply failed for 1 item(s)`。
+  - 修复：`skills/registry.ts` 新增只读判定 `sameScopeRuntimeConflicts(agent)`（读宿主 `SkillRegistry` 精确 scope 层 `layers.peek(agent).runtime`，排除本插件自己的 shadow）；`skills/session.ts` 的会话视图把冲突行标为 `runtimeShadowBlocked: true` + `runtimeShadowBlockedReason`、`canToggleInSession: false`、`enabledInSession: true`（实际恒启用），默认关闭投影 / 显式恢复 / 单条与批量开关均直接跳过或给业务失败；`jev/apply.ts` 枚举阶段把这类技能判为 `applicable=false`、`reason="same-scope-runtime"`（新增 `JevApplySkipReason`），不再进入关闭计划 / 失败名单。
+  - 可观测性：会话能力视图行显示「同层 runtime · 不可禁用」（tooltip 给出原因）；Jev 结果行显示对应原因文案；`jev.apply` 成功 / 失败（`ok:true` 分支）新增 additive 字段 `runtimeShadowBlocked: [{id,name}]` 列出「因同层 runtime 冲突不参与禁用」的技能；toast 追加「N 项同层 runtime 冲突未参与关闭」。
+  - 降级：宿主内部 `layers` 字段缺失 / 形状漂移 / 读取抛错时 `sameScopeRuntimeConflicts` 返回 `undefined`，保持旧行为（运行期 read-after 校验兜底，不静默假成功）。
+  - 边界：不改宿主核心；不改 `jev.json` / profile cordis 配置；不禁用 / 不卸载 `browser-skill` 插件；只作用于会话级开关，不改项目 / 全局默认。
+  - 跨仓库缺口（需另开 dsh-commander 卡）：`dsh-commander` 的 `capability.ts` 在 `record.failed.length > 0` 分支硬写 `write-failed / capability apply failed for N item(s)`，丢弃 `record.errors`（本卡未改 commander）。
+  - 测试：新增 `tests/runtime-shadow-conflict.test.mjs`（6 条：用真实宿主 `@deepseek-ai/dsh-skill` `SkillRegistry` + `createScope` 复现 agent 层 runtime 注册；覆盖视图 / 枚举标记、空 plan 不再回滚、正常技能禁 / 启、显式选中 skip reason、普通失败回滚、layers 降级）。`pnpm test` 59/59；Jev host-apply 122/122、host-rank 132/132、host-rpc 13/13、client-adapter 21/21。
+  - 版本 `1.22.1` → `1.22.2`（patch）。
+
 ## [1.22.1] - 2026-12-26
 
 ### 变更

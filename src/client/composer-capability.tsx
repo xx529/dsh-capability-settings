@@ -187,6 +187,8 @@ export interface SkillRow {
   injected?: boolean;
   /** true = 宿主注入（`@deepseek-ai/*` / 宿主预设 / 随包）：仍在会话里按单元开关（v29.2）。 */
   hostInjected?: boolean;
+  /** 不可禁用的可读原因（v1.22.2：同层 runtime 冲突时给出；作为卡片 title）。 */
+  blockedReason?: string;
   enabled: boolean;
   disabled: boolean;
   meta?: string;
@@ -1212,6 +1214,7 @@ const RANK_REASON_TEXT: Record<string, string> = {
   "not-restrictable": "不可在当前对话关闭",
   "not-toggleable": "当前会话无法切换该能力",
   "host-injected": "宿主注入 · 仅展示，不可开关",
+  "same-scope-runtime": "同层 runtime 注册提供 · 无法禁用（不参与关闭）",
   shadowed: "被同名能力覆盖",
   "no-answer": "未获得评分",
 };
@@ -1308,6 +1311,11 @@ function applyToastText(result: JevApplySuccess, skipped: number, planned?: Appl
     counts = { enabled: hostEnabled ?? result.applied, disabled: hostDisabled ?? 0 };
   }
   const skippedSuffix = skipped > 0 ? `；${skipped} 项不可切换已跳过` : "";
+  // v1.22.2：同层 runtime 冲突（不可禁用）项不参与关闭计划，也不进 failed；toast 里说明。
+  const runtimeBlockedCount = result.runtimeShadowBlocked?.length ?? 0;
+  const runtimeBlockedSuffix =
+    runtimeBlockedCount > 0 ? `；${runtimeBlockedCount} 项同层 runtime 冲突未参与关闭` : "";
+  const suffix = `${skippedSuffix}${runtimeBlockedSuffix}`;
   const { enabled, disabled } = counts;
   if (result.pending) {
     const detail =
@@ -1316,11 +1324,11 @@ function applyToastText(result: JevApplySuccess, skipped: number, planned?: Appl
         : disabled === 0 && enabled > 0
           ? `启用 ${enabled} 项`
           : `启用 ${enabled} · 关闭 ${disabled}`;
-    return `已加入本会话，发送首条消息后生效（${detail}）${skippedSuffix}`;
+    return `已加入本会话，发送首条消息后生效（${detail}）${suffix}`;
   }
-  if (enabled === 0 && disabled > 0) return `已应用：关闭 ${disabled} 项（当前会话未启用任何能力）${skippedSuffix}`;
-  if (disabled === 0 && enabled > 0) return `已应用：启用 ${enabled} 项（仅当前会话）${skippedSuffix}`;
-  return `已应用：启用 ${enabled} 项、关闭 ${disabled} 项（仅当前会话）${skippedSuffix}`;
+  if (enabled === 0 && disabled > 0) return `已应用：关闭 ${disabled} 项（当前会话未启用任何能力）${suffix}`;
+  if (disabled === 0 && enabled > 0) return `已应用：启用 ${enabled} 项（仅当前会话）${suffix}`;
+  return `已应用：启用 ${enabled} 项、关闭 ${disabled} 项（仅当前会话）${suffix}`;
 }
 
 /** 排队结果回执（pendingOutcome）的一次性提示文案。 */
@@ -2003,7 +2011,9 @@ export function buildSkillRows(snapshot: CapabilitySnapshot, pending: Record<str
   return unique.map((skill) => {
     const id = `skill:${skill.name}`;
     const hostInjected = skill.hostInjected === true;
-    const canToggle = !hostInjected && skill.canToggleInSession !== false;
+    // v1.22.2：同层 runtime 冲突 ⇒ 无法用 shadow 关闭（宿主同层 runtime 先到先得）。
+    const runtimeBlocked = skill.runtimeShadowBlocked === true;
+    const canToggle = !hostInjected && !runtimeBlocked && skill.canToggleInSession !== false;
     const pendingActivation = skill.activationPending === true;
     return {
       id,
@@ -2014,16 +2024,21 @@ export function buildSkillRows(snapshot: CapabilitySnapshot, pending: Record<str
       tone: skillTone(skill),
       ...(skill.injected === true ? { injected: true } : {}),
       ...(hostInjected ? { hostInjected: true } : {}),
+      ...(runtimeBlocked
+        ? { blockedReason: skill.runtimeShadowBlockedReason ?? "该技能由同层 runtime 注册提供，无法在本会话禁用" }
+        : {}),
       ...(skill.injected === true && skill.channel !== undefined && skill.channel.length > 0 ? { channel: skill.channel } : {}),
-      enabled: hostInjected ? true : (pending[id] ?? skillEnabled(skill)),
+      enabled: hostInjected || runtimeBlocked ? true : (pending[id] ?? skillEnabled(skill)),
       disabled: !canToggle,
       ...(hostInjected
         ? { meta: "宿主注入 · 不可关闭" }
-        : pendingActivation
-          ? { meta: "改动待激活生效" }
-          : canToggle
-            ? {}
-            : { meta: "会话未激活" }),
+        : runtimeBlocked
+          ? { meta: "同层 runtime · 不可禁用" }
+          : pendingActivation
+            ? { meta: "改动待激活生效" }
+            : canToggle
+              ? {}
+              : { meta: "会话未激活" }),
     };
   });
 }
@@ -2206,7 +2221,7 @@ export function CapabilityCard({
           ? "关闭：本会话关闭此插件全部工具（全局默认不变）"
           : "开启：本会话启用（覆盖全局默认）"
       : row.disabled
-        ? "该能力无法在当前会话切换，请到能力面板管理"
+        ? (row.kind === "skill" ? row.blockedReason : undefined) ?? "该能力无法在当前会话切换，请到能力面板管理"
         : row.name;
   return (
     <div

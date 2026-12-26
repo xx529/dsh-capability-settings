@@ -57,6 +57,8 @@ export interface SkillRow {
     injected?: boolean;
     /** true = 宿主注入（`@deepseek-ai/*` / 宿主预设 / 随包）：仍在会话里按单元开关（v29.2）。 */
     hostInjected?: boolean;
+    /** 不可禁用的可读原因（v1.22.2：同层 runtime 冲突时给出；作为卡片 title）。 */
+    blockedReason?: string;
     enabled: boolean;
     disabled: boolean;
     meta?: string;

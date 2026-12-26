@@ -373,8 +373,12 @@ export async function enumerateCapabilities(options: {
     if (row.shadowStub === true) continue;
     if (!row.invocation.modelInvocable && !row.invocation.userInvocable) continue;
     const hostInjected = row.hostInjected === true;
+    // v1.22.2：同层 runtime 冲突 —— agent 的精确 scope 层已有非本插件 shadow 的
+    // runtime 注册（宿主同层同名 runtime 先到先得，shadow 永远无法覆盖）。
+    // 判为不可应用（不进入关闭计划 / 失败名单），并保留可观测的 reason。
+    const runtimeShadowBlocked = row.runtimeShadowBlocked === true;
     // 宿主注入（随包 / 宿主预设 / 官方插件）= 运行基线：仍展示（不可选）。
-    const applicable = !hostInjected && !(live && row.canToggleInSession === false);
+    const applicable = !hostInjected && !runtimeShadowBlocked && !(live && row.canToggleInSession === false);
     // 注入技能（origin/channel/provider）与磁盘技能在评分/应用上完全一致，
     // 只有来源展示字段不同：source 映射为 "external"（不是项目级能力）。
     const injected = row.injected === true;
@@ -399,7 +403,13 @@ export async function enumerateCapabilities(options: {
       if (row.contentReadOnly === true) capability.contentReadOnly = true;
     }
     if (hostInjected) capability.hostInjected = true;
-    if (!applicable) capability.reason = hostInjected ? "host-injected" : "not-toggleable";
+    if (!applicable) {
+      capability.reason = hostInjected
+        ? "host-injected"
+        : runtimeShadowBlocked
+          ? "same-scope-runtime"
+          : "not-toggleable";
+    }
     add(capability);
   }
 
@@ -1324,6 +1334,11 @@ export function createJevApplyEngine(deps: JevApplyEngineDeps): JevApplyEngine {
     // 2) 筛选语义：只对可应用能力算目标态，只写状态不一致的。
     const { ops, consistent } = planTargetOps(caps, selectedIds);
     const skipped: JevApplySkipped[] = [...invalidSkips, ...consistent];
+    // v1.22.2：同层 runtime 冲突（无法禁用）的技能名单 —— additive 可观测字段：
+    // 说明「哪些项因同层 runtime 冲突不参与禁用」（它们不会进 failed / 关闭计划）。
+    const runtimeShadowBlocked = caps
+      .filter((cap) => cap.kind === "skill" && cap.reason === "same-scope-runtime")
+      .map((cap) => ({ id: cap.id, name: cap.name }));
 
     // 3) 冷会话：存完整目标集合（含关闭），激活后按 id 重放。
     if (!live) {
@@ -1340,6 +1355,7 @@ export function createJevApplyEngine(deps: JevApplyEngineDeps): JevApplyEngine {
         skipped,
         pending: true,
         elapsedMs: Math.round(performance.now() - applyStartedAt),
+        ...(runtimeShadowBlocked.length > 0 ? { runtimeShadowBlocked } : {}),
       };
       if (outcome !== undefined) result.pendingOutcome = outcome;
       return result;
@@ -1383,6 +1399,7 @@ export function createJevApplyEngine(deps: JevApplyEngineDeps): JevApplyEngine {
           },
         ],
         errors,
+        ...(runtimeShadowBlocked.length > 0 ? { runtimeShadowBlocked } : {}),
       };
       if (outcome !== undefined) failure.pendingOutcome = outcome;
       return failure;
@@ -1398,6 +1415,7 @@ export function createJevApplyEngine(deps: JevApplyEngineDeps): JevApplyEngine {
       skipped,
       pending: false,
       elapsedMs: Math.round(performance.now() - applyStartedAt),
+      ...(runtimeShadowBlocked.length > 0 ? { runtimeShadowBlocked } : {}),
     };
     if (outcome !== undefined) success.pendingOutcome = outcome;
     return success;

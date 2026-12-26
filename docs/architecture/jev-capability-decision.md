@@ -517,7 +517,9 @@ export type JevRankResult =
   | { ok: false; code: JevErrorCode; errors: string[] };
 
 export type JevApplySkipReason =
-  | "unknown-id" | "hard-disabled" | "not-restrictable" | "not-toggleable" | "shadowed" | "already-applied";
+  | "unknown-id" | "hard-disabled" | "not-restrictable" | "not-toggleable" | "shadowed"
+  | "same-scope-runtime"   // v1.22.2：同层 runtime 冲突（无法禁用）→ 不参与禁用
+  | "already-applied";
 
 export interface JevApplyPlanItem {
   id: string;
@@ -542,6 +544,7 @@ export type JevApplyResult =
       pending: boolean;            // true = 冷会话排队，尚未写入（此时 applied/enabled/disabled 均 0）
       failed?: JevApplyFailed[];
       errors?: string[];           // additive：回滚细节/诊断（脱敏）
+      runtimeShadowBlocked?: Array<{ id: string; name: string }>;  // v1.22.2 additive：因同层 runtime 冲突不参与禁用的技能（仅非空时出现）
       elapsedMs?: number;          // v1.2 additive（task-47）：成功支 = 枚举+批量写入总耗时(ms)
       pendingOutcome?: JevPendingOutcome;
     }
@@ -1083,6 +1086,7 @@ MCP 写回映射（`target` / `kind` 与既有 `mcp.setSessionEnabled` 一致，
 |---|---|---|
 | skill | `modelInvocable === false && userInvocable === false`（宿主已过滤，防御保留） | `not-toggleable` |
 | skill | `shadowStub === true`（占位） | `shadowed` |
+| skill | 同层 runtime 冲突（agent 精确 scope 层已有非本插件 shadow 的 runtime 注册；同层同名 runtime 先到先得，shadow 无法覆盖） | `same-scope-runtime` |
 | skill | live 会话存在但 `canToggleInSession === false`（例：agent 无 skills 服务） | `not-toggleable` |
 | MCP 配置条目 | `entry.disabled === true`（配置文件硬关闭，会话开关无法反向开启） | `hard-disabled` |
 | MCP 配置条目 | `shadowed === true` | `shadowed` |
@@ -1103,7 +1107,7 @@ MCP 写回映射（`target` / `kind` 与既有 `mcp.setSessionEnabled` 一致，
 | `plan = []`（0 选中） | **合法**：目标集合为空 ⇒ 当前会话**全部可应用能力** desired=false（关闭）；不可应用项不动；成功支 `enabled=0, disabled=实际关闭数`；冷会话入队 `ops` 全部 `desired=false` |
 | item 非法（非对象 / `id` 不匹配 `^cap_[0-9a-f]{36}$` / `enabled !== true`） | 逐条进 `skipped`（`unknown-id`） |
 | id 不在当前枚举中 | `skipped: unknown-id` |
-| live 会话下能力 `applicable=false` | `skipped: <reason>`（`hard-disabled` / `not-restrictable` / `not-toggleable` / `shadowed`） |
+| live 会话下能力 `applicable=false` | `skipped: <reason>`（`hard-disabled` / `not-restrictable` / `not-toggleable` / `shadowed` / `same-scope-runtime`） |
 | 冷会话下的 `not-toggleable` | **不算跳过**（§7.3 冷会话例外：能否切换取决于激活后是否就绪） |
 | 状态已等于目标（选中且已启用 / 未选且已关闭） | `skipped: already-applied`（状态一致，不写） |
 | 未在 plan 中出现且 `applicable=false` 的能力 | **不动、也不进 `skipped`**（不是用户可操作项） |

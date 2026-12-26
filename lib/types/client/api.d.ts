@@ -144,6 +144,14 @@ export interface ClientSkillSummary extends ClientVisibilityFields {
     canToggleGlobal?: boolean;
     /** v20.1：`canToggleGlobal=false` 时的可读原因（UI 禁用 tooltip 文案）。 */
     globalToggleBlockedReason?: string;
+    /**
+     * v1.22.2：同层 runtime 冲突（仅会话视图可判定）—— 该技能名在 agent 的精确
+     * scope 层已有非本插件的 runtime 注册（同层同名 runtime 先到先得），本插件的
+     * shadow 无法覆盖 ⇒ 本会话不可禁用。此时 `canToggleInSession=false`。
+     */
+    runtimeShadowBlocked?: true;
+    /** `runtimeShadowBlocked=true` 时的可读原因（UI tooltip 文案）。 */
+    runtimeShadowBlockedReason?: string;
     /** 可写条目所属的受管根目录（写回/导出/导入时按 root 精确寻址）。 */
     root?: string;
     /**
@@ -1360,7 +1368,9 @@ export type JevRankResult = {
     errors: string[];
 };
 /** `apply` 跳过原因。 */
-export type JevApplySkipReason = "unknown-id" | "hard-disabled" | "not-restrictable" | "not-toggleable" | "host-injected" | "shadowed" | "already-applied";
+export type JevApplySkipReason = "unknown-id" | "hard-disabled" | "not-restrictable" | "not-toggleable" | "host-injected" | "shadowed"
+/** v1.22.2：同层 runtime 注册冲突（无法被 shadow 关闭）→ 不参与禁用。 */
+ | "same-scope-runtime" | "already-applied";
 /** 一条应用计划项（宿主按 id 重解析，不信任 name/target）。 */
 export interface JevApplyPlanItem {
     id: string;
@@ -1398,6 +1408,11 @@ export type JevApplyResult = {
     pending: boolean;
     failed?: JevApplyFailed[];
     errors?: string[];
+    /** additive（v1.22.2）：因同层 runtime 冲突不参与禁用的技能名单（仅非空时出现）。 */
+    runtimeShadowBlocked?: Array<{
+        id: string;
+        name: string;
+    }>;
     pendingOutcome?: JevPendingOutcome;
     /** additive：agent-team 自动启用结果（不属于可勾选能力项）。 */
     agentTeam?: AgentTeamActivation;

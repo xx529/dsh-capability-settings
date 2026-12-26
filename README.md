@@ -501,6 +501,17 @@ skill 文件自己的 frontmatter，由宿主的文件 watcher + 目录重发布
   面板**全局视图**与首屏会话能力视图已统一：`dsh-doc` 这类只存在于 preset agent
   scope 的宿主技能，会从 live agent scope 补进全局列表（只收宿主行、按名字去重），
   详情正文同样可按名字找到 agent scope 读取；仍然只读、不可开关。
+- **同层 runtime 冲突 = 会话内不可禁用（v1.22.2）**：第三方插件会在**每个 agent 的
+  ctx（精确 scope 层）**里用 `ctx.skills.register()` 注册 runtime 技能（如
+  `browser-skill`）。宿主 `SkillRegistry.register()` 对同层同名 runtime 条目
+  「先到先得」——已有条目时返回 no-op disposer，本插件在同层注册的 shadow 无法
+  覆盖。这类技能在会话能力视图标「同层 runtime · 不可禁用」并置灰开关（tooltip
+  给出原因）；Jev 枚举判 `applicable=false`、`reason="same-scope-runtime"`，
+  **不进入关闭计划 / 失败名单**（修复此前 `jev.apply` 因它整批回滚）；
+  `jev.apply` 结果新增 additive `runtimeShadowBlocked:[{id,name}]` 名单，toast 也会
+  说明「N 项同层 runtime 冲突未参与关闭」。其它技能仍可正常启停；不写 `jev.json` /
+  profile 配置，也不卸载注入插件。宿主内部 `layers` 结构不可读时自动降级回旧的
+  read-after 校验（不静默假成功）。
 - **面板行开关 = 本项目默认启停**：写统一存储
   `<dshHome>/storages/dsh-capability-settings/capability-overrides.json` 里
   `projects.<工作区>.skills` 列表（与 `mcp` 列表并列、互不影响），新建对话按它
@@ -1098,6 +1109,10 @@ skill 文件自己的 frontmatter，由宿主的文件 watcher + 目录重发布
   取自宿主 additive 字段 `origin` / `channel`）；旧宿主没有这些字段时按原样不显示。
   冷会话评分集合**不含** preset 技能（无 live agent 选不中 preset 层），会话开始后
   可重新评分。
+- **同层 runtime 冲突项不参与禁用（v1.22.2）**：由同作用域 runtime 注册提供、本插件
+  shadow 无法覆盖的技能（如 `browser-skill`）在结果行标「同层 runtime 注册提供 ·
+  无法禁用（不参与关闭）」，`applicable=false`；应用时跳过它们（不进 `failed`、
+  不触发回滚），`jev.apply` 的 additive `runtimeShadowBlocked` 列出名单。
 - **Tools 参与评分与应用（插件级，按本会话 effective）**：候选 = **本会话生效
   （`enabled === true`）** 的已识别插件单元（`dsh-univer-office` / `dsh-remote` /
   `dsh-im` / `dsh-better-sidebar` / `dsh-popout-window` / `dsh-diff-approval` 等），

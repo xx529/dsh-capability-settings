@@ -68,9 +68,12 @@ import type { SkillDefaultSets } from "../shared/skill-defaults.js";
 import type { CapabilityDefaults } from "../overrides/types.js";
 import { INVISIBLE_CAPABILITY_ERROR } from "../shared/visibility.js";
 import { HOST_INJECTED_REASON } from "../shared/host-injected.js";
-import { SHADOW_DESCRIPTION, SHADOW_METADATA_KEY } from "./registry.js";
+import { SAME_SCOPE_RUNTIME_REASON, SHADOW_DESCRIPTION, SHADOW_METADATA_KEY } from "./registry.js";
 import type { ClassifiedInjectedRow, SkillRegistryBridge } from "./registry.js";
 import type { SkillSummaryView } from "./types.js";
+
+/** 空名集合（同层 runtime 冲突不可判定 / 无冲突时的只读占位）。 */
+const EMPTY_NAMES: ReadonlySet<string> = new Set<string>();
 
 /** 会话级 Skills 开关 / 默认值投影的依赖。 */
 export interface SkillSessionDeps {
@@ -429,6 +432,25 @@ export function createSkillSessionRegistry(ctx: any, deps: SkillSessionDeps = {}
   /** 该名字当前是否被 shadow 遮蔽（实际注册状态）。 */
   function shadowed(record: SessionRecord, name: string): boolean {
     return record.shadows.has(name) || record.projectShadows.has(name);
+  }
+
+  /**
+   * 同层 runtime 冲突名集合（只读）：该 agent 的精确 scope 层已有非本插件 shadow
+   * 的 runtime 注册（`ctx.skills.register()`）。宿主对同层同名 runtime 条目
+   * 「先到先得」——本插件的 shadow 注册拿不到效果，必须在枚举 / 视图阶段就判为
+   * 不可禁用（而不是写入后 read-after 失败、拖垮整个 apply 回滚）。
+   *
+   * registry 桥没有该方法 / 宿主内部结构不可用 / 读取抛错 ⇒ 空集（保持旧行为：
+   * 运行期 read-after 校验兜底，不静默假成功）。
+   */
+  function sameScopeRuntimeOf(record: SessionRecord): ReadonlySet<string> {
+    const bridge = deps.registry;
+    if (bridge?.sameScopeRuntimeConflicts === undefined) return EMPTY_NAMES;
+    try {
+      return bridge.sameScopeRuntimeConflicts(record.agent) ?? EMPTY_NAMES;
+    } catch {
+      return EMPTY_NAMES;
+    }
   }
 
   /**
@@ -860,6 +882,10 @@ export function createSkillSessionRegistry(ctx: any, deps: SkillSessionDeps = {}
     if (registry === undefined) return { ok: true };
     // 宿主注入能力是运行基线：从默认关闭名单里剔除（兼容历史遗留的关闭记录）。
     const hostNames = await hostInjectedOf(record);
+    // v1.22.2：同层 runtime 冲突名同样无法用 shadow 关闭（同层 runtime 先到先得）：
+    // 默认关闭投影直接跳过它们（不注册、不报错、不每次重试），避免把可关闭的
+    // 默认投影也拖成失败。
+    const runtimeBlocked = sameScopeRuntimeOf(record);
     // v21.2：默认快照在**会话创建时冻结**（首次投影）。之后全局默认 / 可见性 /
     // 项目覆盖变化不再影响本会话（只写配置、只影响新会话）；这里直接复用快照。
     let disabled: string[];
@@ -981,7 +1007,16 @@ export function createSkillSessionRegistry(ctx: any, deps: SkillSessionDeps = {}
       }
       record.projectAttempts.delete(name);
       if (desired) toEnable.push(name);
-      else toDisable.push(name);
+      else if (runtimeBlocked.has(name)) {
+        // 同层 runtime 冲突：shadow 必然无效（同层先到先得），不进入关闭名单 /
+        // 失败名单；只 warn 一次保留可观测性（视图与 Jev 枚举同样标注原因）。
+        record.projectPending.delete(name);
+        warnSkip(
+          record,
+          name,
+          `capability-panel: "${name}" ${SAME_SCOPE_RUNTIME_REASON}；默认关闭投影已跳过（该技能在本会话保持启用）`,
+        );
+      } else toDisable.push(name);
     }
 
     // —— 关闭：一次目录发现 + 批量注册 + 一次 read-after 校验 ——
@@ -1088,7 +1123,11 @@ export function createSkillSessionRegistry(ctx: any, deps: SkillSessionDeps = {}
    * "当前仍可见的名字"恢复：可见 ⇒ 按状态注册/解除 shadow；已删除 ⇒ 清掉显式
    * 覆盖并落盘（避免重启后给已删技能造出幽灵 shadow）。
    */
-  async function restoreExplicit(record: SessionRecord, visibleNames: ReadonlySet<string>): Promise<void> {
+  async function restoreExplicit(
+    record: SessionRecord,
+    visibleNames: ReadonlySet<string>,
+    runtimeBlocked: ReadonlySet<string> = EMPTY_NAMES,
+  ): Promise<void> {
     if (record.explicit.size === 0) return;
     await withQueue(record, async () => {
       const sessionId = typeof record.agent?.id === "string" ? record.agent.id : undefined;
@@ -1104,6 +1143,9 @@ export function createSkillSessionRegistry(ctx: any, deps: SkillSessionDeps = {}
         // v21：不可见能力的显式覆盖**保留但不生效**（契约 §2.3）；不投影 shadow，
         // 也不当作"已删除"清掉，恢复可见后重新生效。
         if (invisibleOf(record, name)) continue;
+        // v1.22.2：同层 runtime 冲突的显式关闭永远无法生效（shadow 注册拿不到效果）：
+        // 不重复尝试注册 / 回滚（保留显式意图；视图按实际状态显示恒启用 + 原因）。
+        if (!enabled && runtimeBlocked.has(name)) continue;
         if (!visibleNames.has(name)) {
           record.explicit.delete(name);
           if (sessionId !== undefined && deps.state !== undefined) {
@@ -1297,7 +1339,11 @@ export function createSkillSessionRegistry(ctx: any, deps: SkillSessionDeps = {}
       // 注意：不可见条目也要传给 restoreExplicit —— 它的显式覆盖要**保留**（契约
       // §2.3：不可见能力的显式值保留但不生效），不能在这里被当作"已删除"清掉。
       const allNames = toggleable.map((row) => row.name);
-      if (record !== undefined) await restoreExplicit(record, new Set(allNames));
+      // v1.22.2：同层 runtime 冲突名（agent 精确 scope 层已有非本插件 shadow 的
+      // runtime 注册）—— 宿主同层 runtime 先到先得，shadow 无法覆盖。视图 / 枚举
+      // 阶段直接判为不可禁用（不写、不失败回滚），并给出可读原因。
+      const runtimeBlockedNames = record !== undefined ? sameScopeRuntimeOf(record) : EMPTY_NAMES;
+      if (record !== undefined) await restoreExplicit(record, new Set(allNames), runtimeBlockedNames);
       // v21：批量取可见性 + 每工作区默认；工作区视图过滤不可见条目并计 hiddenCount。
       // v21.2：live session 用**冻结快照**（全局默认/可见性变更不影响已存在会话的
       // 展示与运行时；创建后新出现的名字惰性补入）；冷会话（无 live agent）仍按
@@ -1351,6 +1397,8 @@ export function createSkillSessionRegistry(ctx: any, deps: SkillSessionDeps = {}
         // 否则工作区默认开关会显示成"跟随兜底全局默认"）。
         const capability = capabilities.get(row.name);
         const hostRow = row.hostInjected === true;
+        // v1.22.2：同层 runtime 冲突 ⇒ shadow 永远无法覆盖；实际恒启用、不可切换。
+        const runtimeBlocked = record !== undefined && !hostRow && runtimeBlockedNames.has(row.name);
         const flags = skillDefaultFlags(defaults, row.name);
         return {
           ...row,
@@ -1372,9 +1420,19 @@ export function createSkillSessionRegistry(ctx: any, deps: SkillSessionDeps = {}
             : {}),
           // 宿主注入 = 运行基线：恒启用、不可切换、不吃可见性 / 落盘显式开关。
           ...(hostRow ? { hostInjected: true as const } : {}),
-          enabledInSession: hostRow ? true : enabledInSession,
-          canToggleInSession: hostRow ? false : record !== undefined || deps.state !== undefined,
-          ...(hostRow ? {} : record === undefined && deps.state !== undefined ? { activationPending: true } : {}),
+          ...(runtimeBlocked
+            ? {
+                runtimeShadowBlocked: true as const,
+                runtimeShadowBlockedReason: SAME_SCOPE_RUNTIME_REASON,
+              }
+            : {}),
+          enabledInSession: hostRow || runtimeBlocked ? true : enabledInSession,
+          canToggleInSession: hostRow || runtimeBlocked ? false : record !== undefined || deps.state !== undefined,
+          ...(hostRow || runtimeBlocked
+            ? {}
+            : record === undefined && deps.state !== undefined
+              ? { activationPending: true }
+              : {}),
         };
       });
       return { skills: views, hiddenCount };
@@ -1436,6 +1494,9 @@ export function createSkillSessionRegistry(ctx: any, deps: SkillSessionDeps = {}
             return { ok: false as const, errors: [INVISIBLE_CAPABILITY_ERROR] };
           }
           const desired = desiredEnabled(record, name);
+          if (!desired && sameScopeRuntimeOf(record).has(name)) {
+            return { ok: false as const, errors: [SAME_SCOPE_RUNTIME_REASON] };
+          }
           const result = desired ? await releaseShadow(record, name) : await ensureShadow(record, name, record.explicit.get(name) !== false);
           if (result.ok) {
             rebucketShadow(record, name);
@@ -1455,6 +1516,10 @@ export function createSkillSessionRegistry(ctx: any, deps: SkillSessionDeps = {}
         }
         const defaultEnabled = capability !== undefined ? capability.effectiveDefaultEnabled : !record.projectDefaults.has(name);
         const desired = input.enabled === undefined ? defaultEnabled : input.enabled === true;
+        // v1.22.2：同层 runtime 冲突无法用 shadow 关闭 —— 直接业务失败（不注册 / 不回滚）。
+        if (!desired && sameScopeRuntimeOf(record).has(name)) {
+          return { ok: false as const, errors: [SAME_SCOPE_RUNTIME_REASON] };
+        }
         const explicitOff = input.enabled === false;
         const result = desired
           ? await releaseShadow(record, name)
@@ -1540,6 +1605,8 @@ export function createSkillSessionRegistry(ctx: any, deps: SkillSessionDeps = {}
         const registry = deps.registry;
         const agent = record.agent;
         const names = new Set(wanted.keys());
+        // v1.22.2：同层 runtime 冲突名（shadow 无法覆盖）—— 关闭请求逐项明确失败。
+        const runtimeBlocked = sameScopeRuntimeOf(record);
 
         // 一次目录发现：整批的注入元数据（展示缓存）+ ghost shadow 判定。
         let prepared: { rows: Map<string, ClassifiedInjectedRow>; ownShadow: Set<string> } | undefined;
@@ -1575,6 +1642,10 @@ export function createSkillSessionRegistry(ctx: any, deps: SkillSessionDeps = {}
           }
           const defaultEnabled = capability !== undefined ? capability.effectiveDefaultEnabled : !record.projectDefaults.has(name);
           const desired = enabled === undefined ? defaultEnabled : enabled === true;
+          if (!desired && runtimeBlocked.has(name)) {
+            outcomes.set(name, { name, ok: false, errors: [SAME_SCOPE_RUNTIME_REASON] });
+            continue;
+          }
           const prevExplicit = record.explicit.get(name);
           if (!desired) {
             // 关闭：`false` = 显式关闭；`undefined` = 项目默认禁用驱动的 shadow。
@@ -1762,4 +1833,3 @@ export function createSkillSessionRegistry(ctx: any, deps: SkillSessionDeps = {}
   }
   return api;
 }
-
