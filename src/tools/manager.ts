@@ -1902,7 +1902,6 @@ export function createToolsManager(ctx: any, deps: ToolsManagerDeps = {}): Tools
           ? {
               visibilityMode: capability.visibilityMode,
               visibleWorkspaceCount: capability.visibleWorkspaceCount,
-              ...(!workspaceView && capability.visibilityMode === "none" ? { disabledByVisibility: true } : {}),
               globalDefaultEnabled: capability.globalDefaultEnabled,
               workspaceDefaultEnabled: capability.workspaceDefaultEnabled,
               ...(capability.projectOverride !== undefined ? { projectOverride: capability.projectOverride } : {}),

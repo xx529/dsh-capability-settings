@@ -41,18 +41,32 @@ export declare function visibilityWorkspaceTitle(workspace: VisibilityWorkspace)
 export declare function visibilityEntryOf(sets: ClientVisibilitySets | undefined, domain: ClientCapabilityDomain, key: string): ClientCapabilityVisibility | undefined;
 /** 可见性模式（缺省 = all，兼容旧宿主 / v1 文件）。 */
 export declare function visibilityModeOf(entry: ClientCapabilityVisibility | undefined): ClientVisibilityMode;
-/** 某工作区是否可见（与宿主 `visibleIn` 同构：mode + visible:false 覆盖）。 */
+/**
+ * 某工作区是否可见（与宿主 `visibleIn` 同构，v1.22.3：新工作区缺省可见）。
+ *
+ * 只看该工作区显式的 `visible:false`；旧 `mode` 是保存时已知工作区的汇总标签，
+ * 不再让未列出的新增工作区默认不可见。
+ */
 export declare function isWorkspaceVisible(entry: ClientCapabilityVisibility | undefined, workspacePath: string): boolean;
-/** 可见的工作区数；`workspaces` 缺省时用配置里显式出现的 key。 */
+/** 可见的工作区数（含未列出、按缺省可见的新工作区）；`workspaces` 缺省时用配置里显式出现的 key。 */
 export declare function visibleWorkspaceCountOf(entry: ClientCapabilityVisibility | undefined, workspaces: VisibilityWorkspace[]): number;
 /**
+ * 有效可见范围的展示模式：按**当前已知工作区**逐一行判定后汇总
+ * （全可见 ⇒ all / 全不可见 ⇒ none / 其余 ⇒ selected）。
+ *
+ * 与存储的 `mode` 可能不同：新增工作区默认可见，会让旧的 none/selected 快照
+ * 在展示上变成「部分可见」；只有真正的显式 `visible:false` 才让某工作区不可见。
+ */
+export declare function effectiveVisibilityModeOf(entry: ClientCapabilityVisibility | undefined, workspaces: VisibilityWorkspace[]): ClientVisibilityMode;
+/**
  * 能力是否「不可见」（行尾默认开关应禁用 + 标「不可见 · 不参与默认」）：
- * mode=none，或 selected 模式下没有任何可见工作区。
+ * 当前已知工作区里没有任何一个可见（新工作区缺省可见）。
  */
 export declare function isInvisibleCapability(entry: ClientCapabilityVisibility | undefined, workspaces: VisibilityWorkspace[]): boolean;
 /**
- * 行级不可见判定：宿主行字段优先（`disabledByVisibility` / `visibilityMode` +
- * `visibleWorkspaceCount`），缺省时回落到可见性配置 + 工作区列表计算。
+ * 行级不可见判定：有可见性条目 + 当前工作区列表时以逐工作区判定为准
+ * （v1.22.3：宿主投影的 `visibilityMode` / `visibleWorkspaceCount` 是保存时
+ * 快照的汇总，不能代表新增工作区的缺省可见）；缺省时回落宿主行字段。
  */
 export declare function isRowInvisible(row: {
     visibilityMode?: ClientVisibilityMode;

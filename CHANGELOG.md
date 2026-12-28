@@ -5,6 +5,17 @@
 
 ## [Unreleased]
 
+## [1.22.3] - 2026-12-28
+
+### 修复
+
+- **新增工作区默认隐藏宿主预设工具（新工作区缺省应为「全部可见 / 默认开 / 参与 Jev」）**：
+  - 根因：`src/shared/visibility.ts` 的 `visibleIn()` 对 `mode=selected` 中**未列出**的工作区判为不可见（`mode=none` 则一律不可见）；但 `visibility.<domain>.<key>.workspaces` 是保存可见性时对**当时已知工作区**的完整快照——之后新增的工作区（不在映射里）因此被默认隐藏。客户端 `isWorkspaceVisible()` 同构（`selected` 要求 `Object.hasOwn(entry.workspaces, path)`）。实读 `capability-global-overrides.json`：新工作区 `companion-life-ui` 下 `visibility.tools` 的 34 个已配置条目中 9 个不可见（含宿主预设 `@deepseek-ai/dsh-plan-mode`、`@deepseek-ai/dsh-tool-working-directory`），`skills` 6 条中 2 条不可见、`mcp` 3 条中 1 条不可见（整体 34→25 / 6→4 / 3→2；均为旧 selected/none 快照的缺省）。
+  - 修复：`visibleIn()` 只认该工作区显式 `visible:false`；`workspaces` 未列出 / 未配置的工作区（新增工作区）一律默认可见，不再受 `mode` 汇总约束。`mode` 保留为保存时已知工作区的汇总标签（旧数据 / 徽标兼容）。客户端 `isWorkspaceVisible()` 同构；新增 `effectiveVisibilityModeOf()` 按当前已知工作区逐行汇总，`visibleWorkspaceCountOf` / `isInvisibleCapability` / `isRowInvisible` / 徽标 / 摘要按同一口径；宿主 mcp/tools 不再以 `visibilityMode==="none"` 推断全局不可见（去掉 global 视图的 `disabledByVisibility` 推断）。
+  - 默认开 / Jev：`perWorkspaceDefault()` 对未配置工作区继续走 `!globalOff` 兜底（未全局关闭即默认开）；`jevExcludedIn()` 缺省 false（参与）不变。旧工作区的显式 `visible:false` / `defaultEnabled:false` / `jevExcluded:true` 原样保持；不写盘、不改写配置、无需数据迁移。
+  - 验证：新增 `tests/visibility-new-workspace.test.mjs`（5 条：三种 mode 的纯函数、manager `capabilityDefaultsMany` 三域、客户端同构、既有显式关闭保持）。`pnpm test` 64/64；`pnpm typecheck` 通过。修复后只读复算 `companion-life-ui`：tools 34/34 可见且有效默认开、skills 6/6、mcp 3/3，Jev 排除 0；`PersonalResume` 的项目级 `mcp:["context7","deepwiki","open-design","tavily"]` 显式覆盖保持。
+  - 版本 `1.22.2` → `1.22.3`（patch）。
+
 ## [1.22.2] - 2026-12-27
 
 ### 修复

@@ -25,9 +25,12 @@
  *
  * 语义（契约 §1 / §3）：
  *
- *   - **可见性**：能力 × 工作区；`projectRoot === undefined`（全局视图）恒可见。
- *     `mode=all` 全部可见（`visible:false` 单独隐藏某工作区）；`mode=selected`
- *     只有显式列出的工作区可见（`visible !== false`）；`mode=none` 全部不可见。
+ *   - **可见性**（v1.22.3 起「新工作区缺省」修正）：能力 × 工作区；
+ *     `projectRoot === undefined`（全局视图）恒可见。只看该工作区的显式
+ *     `visible:false` 覆盖；**`workspaces` 里未列出/从未配置的工作区**（典型：保存
+ *     配置之后才新增的工作区）一律**默认可见**，不再被旧的 `mode` 汇总约束。
+ *     `mode`（all / selected / none）保留为保存时对当时已知工作区的汇总标签
+ *     （UI 徽标、旧数据兼容）；已有工作区的显式 `visible:false` 仍然不可见。
  *   - **每工作区默认**：`workspaces[ws].defaultEnabled ?? !全局默认关闭名单(name)`
  *     —— 工作区没有单独配置时回落到「兜底全局默认」（skills/mcp 的全局名单、
  *     tools 的 `tools-global.json` ∪ 全局文件 `tools`），保证既有语义不变。
@@ -279,10 +282,12 @@ function isGlobalTarget(target: WorkspaceTarget | undefined): boolean {
 }
 
 /**
- * 该能力在某工作区是否**可见**（契约 §3）。
+ * 该能力在某工作区是否**可见**（契约 §3；v1.22.3 起新工作区缺省可见）。
  *
  * `target` 缺省 / 无工作区上下文（全局视图）→ true。
- * 未知工作区：mode=all ⇒ true、selected ⇒ false、none ⇒ false（缺省条目 = all）。
+ * 只认该工作区的显式 `visible:false`；`workspaces` 里未列出（典型：保存配置后才
+ * 新增的工作区）不再受 `mode` 约束，一律默认可见。这样 `mode=selected/none` 只是
+ * 旧工作区快照的汇总标签，新增工作区仍满足「默认可见 / 默认开 / 参与 Jev」。
  */
 export function visibleIn(
   sets: VisibilitySets,
@@ -293,13 +298,9 @@ export function visibleIn(
   if (isGlobalTarget(target)) return true;
   const entry = visibilityEntryOf(sets, domain, key);
   if (entry === undefined) return true;
-  const mode = normalizeMode(entry.mode);
-  if (mode === "none") return false;
   const matched = workspaceMatchKey(Object.keys(entry.workspaces), target);
-  const workspace = matched !== undefined ? entry.workspaces[matched] : undefined;
-  if (mode === "selected") return workspace !== undefined && workspace.visible !== false;
-  // mode=all：未列出的工作区可见；列出的按 visible（缺省可见）。
-  return workspace === undefined || workspace.visible !== false;
+  if (matched === undefined) return true; // 未配置的工作区（新工作区）缺省可见
+  return entry.workspaces[matched]?.visible !== false;
 }
 
 /**

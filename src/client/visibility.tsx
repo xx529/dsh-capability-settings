@@ -93,52 +93,71 @@ export function visibilityModeOf(entry: ClientCapabilityVisibility | undefined):
   return entry?.mode ?? "all";
 }
 
-/** 某工作区是否可见（与宿主 `visibleIn` 同构：mode + visible:false 覆盖）。 */
+/**
+ * 某工作区是否可见（与宿主 `visibleIn` 同构，v1.22.3：新工作区缺省可见）。
+ *
+ * 只看该工作区显式的 `visible:false`；旧 `mode` 是保存时已知工作区的汇总标签，
+ * 不再让未列出的新增工作区默认不可见。
+ */
 export function isWorkspaceVisible(
   entry: ClientCapabilityVisibility | undefined,
   workspacePath: string,
 ): boolean {
-  const mode = visibilityModeOf(entry);
-  if (mode === "none") return false;
-  const state = entry?.workspaces?.[workspacePath];
-  if (state?.visible === false) return false;
-  if (mode === "selected") return entry !== undefined && Object.hasOwn(entry.workspaces, workspacePath);
-  return true;
+  return entry?.workspaces?.[workspacePath]?.visible !== false;
 }
 
-/** 可见的工作区数；`workspaces` 缺省时用配置里显式出现的 key。 */
+/** 可见的工作区数（含未列出、按缺省可见的新工作区）；`workspaces` 缺省时用配置里显式出现的 key。 */
 export function visibleWorkspaceCountOf(
   entry: ClientCapabilityVisibility | undefined,
   workspaces: VisibilityWorkspace[],
 ): number {
-  if (visibilityModeOf(entry) === "none") return 0;
   const paths = workspaces.length > 0 ? workspaces.map((workspace) => workspace.path) : Object.keys(entry?.workspaces ?? {});
   return paths.filter((path) => isWorkspaceVisible(entry, path)).length;
 }
 
 /**
+ * 有效可见范围的展示模式：按**当前已知工作区**逐一行判定后汇总
+ * （全可见 ⇒ all / 全不可见 ⇒ none / 其余 ⇒ selected）。
+ *
+ * 与存储的 `mode` 可能不同：新增工作区默认可见，会让旧的 none/selected 快照
+ * 在展示上变成「部分可见」；只有真正的显式 `visible:false` 才让某工作区不可见。
+ */
+export function effectiveVisibilityModeOf(
+  entry: ClientCapabilityVisibility | undefined,
+  workspaces: VisibilityWorkspace[],
+): ClientVisibilityMode {
+  if (entry === undefined) return "all";
+  if (workspaces.length === 0) return visibilityModeOf(entry);
+  const visible = visibleWorkspaceCountOf(entry, workspaces);
+  if (visible === 0) return "none";
+  if (visible === workspaces.length) return "all";
+  return "selected";
+}
+
+/**
  * 能力是否「不可见」（行尾默认开关应禁用 + 标「不可见 · 不参与默认」）：
- * mode=none，或 selected 模式下没有任何可见工作区。
+ * 当前已知工作区里没有任何一个可见（新工作区缺省可见）。
  */
 export function isInvisibleCapability(
   entry: ClientCapabilityVisibility | undefined,
   workspaces: VisibilityWorkspace[],
 ): boolean {
-  const mode = visibilityModeOf(entry);
-  if (mode === "none") return true;
-  if (mode !== "selected") return false;
+  if (entry === undefined) return false;
+  if (workspaces.length === 0) return visibilityModeOf(entry) === "none";
   return visibleWorkspaceCountOf(entry, workspaces) === 0;
 }
 
 /**
- * 行级不可见判定：宿主行字段优先（`disabledByVisibility` / `visibilityMode` +
- * `visibleWorkspaceCount`），缺省时回落到可见性配置 + 工作区列表计算。
+ * 行级不可见判定：有可见性条目 + 当前工作区列表时以逐工作区判定为准
+ * （v1.22.3：宿主投影的 `visibilityMode` / `visibleWorkspaceCount` 是保存时
+ * 快照的汇总，不能代表新增工作区的缺省可见）；缺省时回落宿主行字段。
  */
 export function isRowInvisible(
   row: { visibilityMode?: ClientVisibilityMode; visibleWorkspaceCount?: number; disabledByVisibility?: boolean },
   entry: ClientCapabilityVisibility | undefined,
   workspaces: VisibilityWorkspace[],
 ): boolean {
+  if (entry !== undefined) return isInvisibleCapability(entry, workspaces);
   if (row.disabledByVisibility === true) return true;
   if (row.visibilityMode === "none") return true;
   if (row.visibilityMode === "selected" && (row.visibleWorkspaceCount ?? 0) === 0) return true;
@@ -196,10 +215,10 @@ export function visibilitySummaryText(
   workspaces: VisibilityWorkspace[],
   globalOff: boolean,
 ): string {
-  const mode = visibilityModeOf(entry);
+  const mode = effectiveVisibilityModeOf(entry, workspaces);
   const jevCount = jevExcludedCountOf(entry);
   const jevText = jevCount > 0 ? ` · Jev：${jevCount} 个工作区不参与` : "";
-  if (mode === "none") return `可见范围：不可见（所有工作区与对话首屏都不出现）${jevText}`;
+  if (mode === "none") return `可见范围：不可见（当前已知工作区均不可见；新增工作区默认可见）${jevText}`;
   const scopeText = mode === "selected" ? `指定 ${visibleWorkspaceCountOf(entry, workspaces)} 个工作区` : "全部工作区";
   const summary = defaultSummaryOf(entry, workspaces, globalOff);
   const base =
@@ -246,16 +265,19 @@ export function VisibilityBadge({
   /** 宿主投影的 visibleWorkspaceCount 优先。 */
   count?: number;
 }): ReactNode {
-  const resolvedMode = mode ?? visibilityModeOf(entry);
-  const resolvedCount = count ?? visibleWorkspaceCountOf(entry, workspaces);
+  // v1.22.3：有当前工作区列表时按逐工作区判定汇总；宿主的 mode/count 是保存时
+  // 快照的汇总（新工作区缺省可见后不再准确），仅在没有列表时兜底。
+  const hasWorkspaces = workspaces.length > 0;
+  const resolvedMode = hasWorkspaces ? effectiveVisibilityModeOf(entry, workspaces) : (mode ?? visibilityModeOf(entry));
+  const resolvedCount = hasWorkspaces ? visibleWorkspaceCountOf(entry, workspaces) : (count ?? visibleWorkspaceCountOf(entry, workspaces));
   const label =
     resolvedMode === "none" ? "不可见" : resolvedMode === "selected" ? `指定 ${resolvedCount} 个工作区` : "全部工作区";
   const className = resolvedMode === "none" ? "skp-tag skp-tag-warn" : "skp-tag skp-tag-flat";
   const title =
     resolvedMode === "none"
-      ? "不可见：工作区列表 / 对话首屏都不出现，运行时强制关闭"
+      ? "当前已知工作区均不可见；新增工作区默认可见"
       : resolvedMode === "selected"
-        ? `仅 ${resolvedCount} 个工作区可见；其它工作区与对话首屏完全不出现`
+        ? `当前 ${resolvedCount} 个工作区可见；已有工作区的显式隐藏保持，新增工作区默认可见`
         : "全部工作区可见（可在可见范围里单独隐藏某个工作区）";
   return (
     <span className={className} title={title}>
@@ -699,10 +721,10 @@ export function VisibilityModal({
 
   const headerNote =
     derivedMode === "all"
-      ? "全部工作区可见；新工作区默认可见、走兜底默认。可用表头批量按钮全选 / 全部默认开/关。"
+      ? "全部工作区可见；新工作区默认可见、默认开、参与 Jev。可用表头批量按钮全选 / 全部默认开/关。"
       : derivedMode === "selected"
-        ? "仅勾选的工作区可见；新工作区默认不可见，需手动勾选。"
-        : "不可见：工作区列表 / 对话首屏都不出现，运行时强制关闭（会话开关不能打开）；旧覆盖保留不删。";
+        ? "仅勾选的工作区可见；新工作区默认可见、默认开、参与 Jev；已有工作区的显式隐藏保持。"
+        : "当前已知工作区全部不可见；新工作区默认可见、默认开、参与 Jev（旧覆盖保留不删）。";
 
   return (
     <>

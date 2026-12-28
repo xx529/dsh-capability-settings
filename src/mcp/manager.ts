@@ -246,10 +246,6 @@ export function createMcpManager(deps: McpManagerDeps, loader: McpLoader, overri
         row.visibilityMode = capability.visibilityMode;
         row.visibleWorkspaceCount = capability.visibleWorkspaceCount;
       }
-      if (capability?.visibilityMode === "none") {
-        // 全局视图：mode=none 的能力对所有工作区都不可见 ⇒ 行开关禁用并标注。
-        row.disabledByVisibility = true;
-      }
       if (cwd !== undefined) {
         const visible = capability?.visible ?? true;
         row.visibleInWorkspace = visible;
@@ -763,7 +759,6 @@ export function createMcpManager(deps: McpManagerDeps, loader: McpLoader, overri
       if (capability !== undefined) {
         view.visibilityMode = capability.visibilityMode;
         view.visibleWorkspaceCount = capability.visibleWorkspaceCount;
-        if (capability.visibilityMode === "none") view.disabledByVisibility = true;
         if (input?.cwd !== undefined) {
           view.visibleInWorkspace = capability.visible;
           if (!capability.visible) {
